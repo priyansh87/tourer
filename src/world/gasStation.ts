@@ -476,20 +476,20 @@ export async function loadGasStation(
     return t;
   };
 
-  // 1. Opaque PBR concrete forecourt ground (1 repeat = 3.0 m) with noise puddles & organic edge blends
+  // 1. Opaque darker rough 2K asphalt forecourt (1 repeat = 3.0 m) with dual-offset anti-tiling & noise puddles
   const texLoader = new THREE.TextureLoader();
   const base = import.meta.env.BASE_URL;
-  const loadConcreteMap = (file: string, srgb: boolean) => {
-    const tex = trackTex(texLoader.load(`${base}textures/${file}`));
+  const loadGroundMap = (path: string, srgb: boolean) => {
+    const tex = trackTex(texLoader.load(`${base}textures/${path}`));
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
     tex.anisotropy = maxAnisotropy;
     tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     return tex;
   };
-  const concreteAlbedo = loadConcreteMap('forecourt-albedo.webp', true);
-  const concreteNormal = loadConcreteMap('forecourt-normal.webp', false);
-  const concreteRoughness = loadConcreteMap('forecourt-roughness.webp', false);
+  const asphaltAlbedo = loadGroundMap('road/asphalt_diff_2k.webp', true);
+  const asphaltNormal = loadGroundMap('road/asphalt_nor_gl_2k.webp', false);
+  const asphaltRoughness = loadGroundMap('road/asphalt_rough_2k.webp', false);
 
   const fcUniforms = {
     uWetness: { value: 1.0 },
@@ -497,19 +497,19 @@ export async function loadGasStation(
   const fcGeo = trackGeo(createForecourtGroundGeometry());
   const fcMat = trackMat(
     new THREE.MeshStandardMaterial({
-      map: concreteAlbedo,
-      normalMap: concreteNormal,
-      normalScale: new THREE.Vector2(1.05, 1.05),
-      roughnessMap: concreteRoughness,
+      map: asphaltAlbedo,
+      normalMap: asphaltNormal,
+      normalScale: new THREE.Vector2(1.0, 1.0),
+      roughnessMap: asphaltRoughness,
       roughness: 1.0,
       metalness: 0.0,
-      envMapIntensity: 0.90,
+      envMapIntensity: 0.85,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1,
     })
   );
-  fcMat.customProgramCacheKey = () => 'forecourt-pbr-v1';
+  fcMat.customProgramCacheKey = () => 'forecourt-asphalt-pbr-v2';
   fcMat.onBeforeCompile = (shader) => {
     shader.uniforms.uWetness = fcUniforms.uWetness;
     shader.vertexShader = shader.vertexShader
@@ -528,58 +528,77 @@ export async function loadGasStation(
         `#include <common>\nuniform float uWetness;\n${FORECOURT_NOISE_GLSL}`
       )
       .replace(
-        '#include <color_fragment>',
-        `#include <color_fragment>
-        vec2 fcXZ = vFcWorldPos.xz;
-        float fcEdgeNoise = (fcFbm(fcXZ * 0.22 + vec2(1.4, -2.8)) - 0.5) * 2.6;
-        // Organic blend into surrounding mossy mud (west, north, south)
-        float dWest = max(0.0, (-25.0 + fcEdgeNoise * 0.65) - fcXZ.x);
-        float dNorth = max(0.0, (-22.6 + fcEdgeNoise * 0.65) - fcXZ.y);
-        float dSouth = max(0.0, fcXZ.y - (10.2 + fcEdgeNoise * 0.65));
-        float fcMudMask = smoothstep(0.0, 2.8, max(dWest, max(dNorth, dSouth)));
+        '#include <map_fragment>',
+        `#ifdef USE_MAP
+          vec2 fcXZ = vFcWorldPos.xz;
+          float fcAntiTile = smoothstep(0.30, 0.70, fcFbm(fcXZ * 0.14));
+          vec2 fcUvB = vMapUv * 0.63 + vec2(4.31, 2.19);
+          vec4 sampledDiffuseColor = mix(texture2D(map, vMapUv), texture2D(map, fcUvB), fcAntiTile);
 
-        // Organic asphalt transition along the highway edge (x = -4.05)
-        float fcRoadMask = smoothstep(-5.85 + fcEdgeNoise * 0.22, -4.15, fcXZ.x);
+          float fcEdgeNoise = (fcFbm(fcXZ * 0.22 + vec2(1.4, -2.8)) - 0.5) * 2.6;
+          // Organic blend into surrounding mossy mud (west, north, south)
+          float dWest = max(0.0, (-25.0 + fcEdgeNoise * 0.65) - fcXZ.x);
+          float dNorth = max(0.0, (-22.6 + fcEdgeNoise * 0.65) - fcXZ.y);
+          float dSouth = max(0.0, fcXZ.y - (10.2 + fcEdgeNoise * 0.65));
+          float fcMudMask = smoothstep(0.0, 2.8, max(dWest, max(dNorth, dSouth)));
 
-        // Canopy footprint: keep concrete dry underneath roof, boost puddle strip at drip line
-        float cMinX = ${GAS_STATION_CANOPY_BOUNDS.minX.toFixed(2)};
-        float cMaxX = ${GAS_STATION_CANOPY_BOUNDS.maxX.toFixed(2)};
-        float cMinZ = ${GAS_STATION_CANOPY_BOUNDS.minZ.toFixed(2)};
-        float cMaxZ = ${GAS_STATION_CANOPY_BOUNDS.maxZ.toFixed(2)};
-        vec2 cCenter = vec2((cMinX + cMaxX) * 0.5, (cMinZ + cMaxZ) * 0.5);
-        vec2 cHalf = vec2((cMaxX - cMinX) * 0.5, (cMaxZ - cMinZ) * 0.5);
-        vec2 cQ = abs(fcXZ - cCenter) - cHalf;
-        float dCanopy = length(max(cQ, 0.0)) + min(max(cQ.x, cQ.y), 0.0);
-        float inCanopy = 1.0 - smoothstep(-0.35, 0.25, dCanopy);
-        float dripLineMask = exp(-pow(abs(dCanopy - 0.12) / 0.52, 2.0));
+          // Seamless brightness transition along the east highway edge (x in [-5.85, -4.15])
+          float fcRoadMask = smoothstep(-5.85 + fcEdgeNoise * 0.22, -4.15, fcXZ.x);
 
-        // Noise puddle mask covering ~15% of open forecourt outside canopy
-        float pNoise = fcFbm(fcXZ * 0.27 + vec2(4.2, -1.7));
-        float fcPuddle = smoothstep(0.61, 0.72, pNoise);
-        fcPuddle = max(fcPuddle, dripLineMask * smoothstep(0.32, 0.60, fcFbm(fcXZ * 0.55)));
-        // Boost at the 3 gameplay puddle coordinates so visuals match splash bursts
-        float gp0 = 1.0 - smoothstep(${(GAS_STATION_PUDDLES[0].radius * 0.55).toFixed(2)}, ${GAS_STATION_PUDDLES[0].radius.toFixed(2)}, length(fcXZ - vec2(${GAS_STATION_PUDDLES[0].x.toFixed(2)}, ${GAS_STATION_PUDDLES[0].z.toFixed(2)})) + (pNoise - 0.5) * 0.9);
-        float gp1 = 1.0 - smoothstep(${(GAS_STATION_PUDDLES[1].radius * 0.55).toFixed(2)}, ${GAS_STATION_PUDDLES[1].radius.toFixed(2)}, length(fcXZ - vec2(${GAS_STATION_PUDDLES[1].x.toFixed(2)}, ${GAS_STATION_PUDDLES[1].z.toFixed(2)})) + (pNoise - 0.5) * 0.9);
-        float gp2 = 1.0 - smoothstep(${(GAS_STATION_PUDDLES[2].radius * 0.55).toFixed(2)}, ${GAS_STATION_PUDDLES[2].radius.toFixed(2)}, length(fcXZ - vec2(${GAS_STATION_PUDDLES[2].x.toFixed(2)}, ${GAS_STATION_PUDDLES[2].z.toFixed(2)})) + (pNoise - 0.5) * 0.9);
-        fcPuddle = max(fcPuddle, max(gp0, max(gp1, gp2)));
-        fcPuddle *= (1.0 - inCanopy) * (1.0 - fcMudMask) * uWetness;
+          // Canopy footprint: keep floor dry underneath roof, boost puddle strip at drip line
+          float cMinX = ${GAS_STATION_CANOPY_BOUNDS.minX.toFixed(2)};
+          float cMaxX = ${GAS_STATION_CANOPY_BOUNDS.maxX.toFixed(2)};
+          float cMinZ = ${GAS_STATION_CANOPY_BOUNDS.minZ.toFixed(2)};
+          float cMaxZ = ${GAS_STATION_CANOPY_BOUNDS.maxZ.toFixed(2)};
+          vec2 cCenter = vec2((cMinX + cMaxX) * 0.5, (cMinZ + cMaxZ) * 0.5);
+          vec2 cHalf = vec2((cMaxX - cMinX) * 0.5, (cMaxZ - cMinZ) * 0.5);
+          vec2 cQ = abs(fcXZ - cCenter) - cHalf;
+          float dCanopy = length(max(cQ, 0.0)) + min(max(cQ.x, cQ.y), 0.0);
+          float inCanopy = 1.0 - smoothstep(-0.35, 0.25, dCanopy);
+          float dripLineMask = exp(-pow(abs(dCanopy - 0.12) / 0.52, 2.0));
 
-        // Slight concrete darkening where damp/puddled + seamless mud & asphalt edge blends (linear RGB)
-        diffuseColor.rgb *= mix(1.0, 0.56, fcPuddle);
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.032, 0.038, 0.023), fcMudMask);
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.044, 0.052, 0.064), fcRoadMask * (1.0 - fcMudMask));`
+          // Noise puddle mask covering ~15% of open forecourt outside canopy
+          float pNoise = fcFbm(fcXZ * 0.27 + vec2(4.2, -1.7));
+          float fcPuddle = smoothstep(0.61, 0.72, pNoise);
+          fcPuddle = max(fcPuddle, dripLineMask * smoothstep(0.32, 0.60, fcFbm(fcXZ * 0.55)));
+          float gp0 = 1.0 - smoothstep(${(GAS_STATION_PUDDLES[0].radius * 0.55).toFixed(2)}, ${GAS_STATION_PUDDLES[0].radius.toFixed(2)}, length(fcXZ - vec2(${GAS_STATION_PUDDLES[0].x.toFixed(2)}, ${GAS_STATION_PUDDLES[0].z.toFixed(2)})) + (pNoise - 0.5) * 0.9);
+          float gp1 = 1.0 - smoothstep(${(GAS_STATION_PUDDLES[1].radius * 0.55).toFixed(2)}, ${GAS_STATION_PUDDLES[1].radius.toFixed(2)}, length(fcXZ - vec2(${GAS_STATION_PUDDLES[1].x.toFixed(2)}, ${GAS_STATION_PUDDLES[1].z.toFixed(2)})) + (pNoise - 0.5) * 0.9);
+          float gp2 = 1.0 - smoothstep(${(GAS_STATION_PUDDLES[2].radius * 0.55).toFixed(2)}, ${GAS_STATION_PUDDLES[2].radius.toFixed(2)}, length(fcXZ - vec2(${GAS_STATION_PUDDLES[2].x.toFixed(2)}, ${GAS_STATION_PUDDLES[2].z.toFixed(2)})) + (pNoise - 0.5) * 0.9);
+          fcPuddle = max(fcPuddle, max(gp0, max(gp1, gp2)));
+          fcPuddle *= (1.0 - inCanopy) * (1.0 - fcMudMask) * uWetness;
+
+          // Darker station asphalt blending seamlessly into highway road brightness at x = -4.05
+          sampledDiffuseColor.rgb *= mix(0.66, 1.0, fcRoadMask * (1.0 - fcMudMask));
+          sampledDiffuseColor.rgb *= mix(1.0, 0.56, fcPuddle);
+          sampledDiffuseColor.rgb = mix(sampledDiffuseColor.rgb, vec3(0.032, 0.038, 0.023), fcMudMask);
+          diffuseColor *= sampledDiffuseColor;
+        #endif`
       )
       .replace(
         '#include <roughnessmap_fragment>',
-        `#include <roughnessmap_fragment>
-        // Matte concrete (~0.80) everywhere; glossy 0.08 ONLY inside noise/drip-line puddles
-        roughnessFactor = mix(roughnessFactor, 0.94, fcMudMask);
-        roughnessFactor = mix(roughnessFactor, 0.08, fcPuddle);`
+        `float roughnessFactor = roughness;
+        #ifdef USE_ROUGHNESSMAP
+          float rAntiTile = smoothstep(0.30, 0.70, fcFbm(vFcWorldPos.xz * 0.14));
+          vec2 rUvB = vRoughnessMapUv * 0.63 + vec2(4.31, 2.19);
+          float rSample = mix(texture2D(roughnessMap, vRoughnessMapUv).g, texture2D(roughnessMap, rUvB).g, rAntiTile);
+          // Matte rough asphalt centered at ~0.80 everywhere; glossy 0.08 ONLY inside puddles
+          roughnessFactor = mix(0.72, 0.88, rSample);
+          roughnessFactor = mix(roughnessFactor, 0.94, fcMudMask);
+          roughnessFactor = mix(roughnessFactor, 0.08, fcPuddle);
+        #endif`
       )
       .replace(
         '#include <normal_fragment_maps>',
-        `#include <normal_fragment_maps>
-        normal = normalize(mix(normal, vNormal, fcPuddle * 0.90));`
+        `#ifdef USE_NORMALMAP_TANGENTSPACE
+          float nAntiTile = smoothstep(0.30, 0.70, fcFbm(vFcWorldPos.xz * 0.14));
+          vec2 nUvB = vNormalMapUv * 0.63 + vec2(4.31, 2.19);
+          vec3 mapNA = texture2D(normalMap, vNormalMapUv).xyz * 2.0 - 1.0;
+          vec3 mapNB = texture2D(normalMap, nUvB).xyz * 2.0 - 1.0;
+          vec3 mapN = mix(mapNA, mapNB, nAntiTile);
+          mapN.xy *= normalScale;
+          normal = normalize(tbn * mapN);
+          normal = normalize(mix(normal, vNormal, fcPuddle * 0.90));
+        #endif`
       );
   };
 
@@ -587,6 +606,66 @@ export async function loadGasStation(
   forecourtGround.receiveShadow = true;
   forecourtGround.name = 'station-forecourt-pbr';
   group.add(forecourtGround);
+
+  // 1a. Two flush mossy concrete patches using moss-slab PBR textures (zero z-fighting)
+  const mossAlbedo = loadGroundMap('forecourt-albedo.webp', true);
+  const mossNormal = loadGroundMap('forecourt-normal.webp', false);
+  const mossRoughness = loadGroundMap('forecourt-roughness.webp', false);
+  const mossMaskCanvas = document.createElement('canvas');
+  mossMaskCanvas.width = 256;
+  mossMaskCanvas.height = 256;
+  const mmCtx = mossMaskCanvas.getContext('2d')!;
+  let mmSeed = 4421;
+  const mmRand = () => {
+    mmSeed = (mmSeed * 16807) % 2147483647;
+    return (mmSeed - 1) / 2147483646;
+  };
+  mmCtx.clearRect(0, 0, 256, 256);
+  for (let i = 0; i < 7; i++) {
+    const cx = 128 + (mmRand() - 0.5) * 44;
+    const cy = 128 + (mmRand() - 0.5) * 44;
+    const r = 68 + mmRand() * 34;
+    const g = mmCtx.createRadialGradient(cx, cy, r * 0.2, cx, cy, r);
+    g.addColorStop(0.0, 'rgba(255,255,255,0.92)');
+    g.addColorStop(0.58, 'rgba(255,255,255,0.68)');
+    g.addColorStop(1.0, 'rgba(255,255,255,0)');
+    mmCtx.fillStyle = g;
+    mmCtx.beginPath();
+    mmCtx.arc(cx, cy, r, 0, Math.PI * 2);
+    mmCtx.fill();
+  }
+  const mossAlphaTex = trackTex(new THREE.CanvasTexture(mossMaskCanvas));
+  const mossPatchMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      map: mossAlbedo,
+      normalMap: mossNormal,
+      roughnessMap: mossRoughness,
+      alphaMap: mossAlphaTex,
+      roughness: 0.85,
+      metalness: 0.0,
+      envMapIntensity: 0.65,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    })
+  );
+  const patch1Geo = trackGeo(new THREE.PlaneGeometry(3.8, 3.2));
+  patch1Geo.rotateX(-Math.PI / 2);
+  const mossPatch1 = new THREE.Mesh(patch1Geo, mossPatchMat);
+  mossPatch1.position.set(-16.6, 0.044, -7.8);
+  mossPatch1.rotation.y = 0.24;
+  mossPatch1.receiveShadow = true;
+  group.add(mossPatch1);
+
+  const patch2Geo = trackGeo(new THREE.PlaneGeometry(3.4, 2.8));
+  patch2Geo.rotateX(-Math.PI / 2);
+  const mossPatch2 = new THREE.Mesh(patch2Geo, mossPatchMat);
+  mossPatch2.position.set(-12.4, 0.044, -15.4);
+  mossPatch2.rotation.y = -0.52;
+  mossPatch2.receiveShadow = true;
+  group.add(mossPatch2);
 
   // 1b. Surface decals (oil stains near pumps, branching cracks, tyre marks, faded bay lines)
   const decalTex = trackTex(createForecourtDecalTexture(maxAnisotropy));
@@ -827,7 +906,10 @@ export async function loadGasStation(
         if (m.metalnessMap) glbTexs.add(m.metalnessMap);
         if (m.emissiveMap) glbTexs.add(m.emissiveMap);
         if (m.aoMap) glbTexs.add(m.aoMap);
-        if (/GS_Concrete|GS_Roof|GS_Wall|GS_Store/i.test(m.name)) {
+        if (/GS_Concrete/i.test(m.name)) {
+          m.roughness = Math.max(m.roughness, 0.85);
+          m.envMapIntensity = 0.65;
+        } else if (/GS_Roof|GS_Wall|GS_Store/i.test(m.name)) {
           m.envMapIntensity = 1.05;
         }
       }

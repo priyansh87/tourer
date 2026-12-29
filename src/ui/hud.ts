@@ -182,7 +182,12 @@ export class GameHud {
           <a href="https://sketchfab.com/IdkCallMeJunia" target="_blank" rel="noreferrer">Mondels</a>
           (<a href="https://sketchfab.com/3d-models/abandoned-gas-station-723841490e264be39b2e3ca8e0a1df87" target="_blank" rel="noreferrer">Sketchfab</a>,
           <a href="http://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>)
-          — modified for Manali Tourer. Non-commercial fan project.
+          — modified.
+          Moss slab:
+          <a href="https://sketchfab.com/tijerin_art" target="_blank" rel="noreferrer">Tijerín Art Studio</a>
+          (<a href="http://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>).
+          Asphalt:
+          <a href="https://polyhaven.com/a/asphalt_02" target="_blank" rel="noreferrer">Poly Haven</a> (CC0).
         </div>
 
         <div class="title-bottom-row">

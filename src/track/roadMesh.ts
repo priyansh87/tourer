@@ -5,7 +5,6 @@ import type { WeatherPreset } from '../types';
 export interface RoadAssets {
   group: THREE.Group;
   asphaltMaterial: THREE.MeshStandardMaterial;
-  wetStripMaterial: THREE.MeshStandardMaterial;
   setWeather(weather: WeatherPreset): void;
   dispose(): void;
 }
@@ -20,118 +19,36 @@ function createSeededRand(seedInit: number): () => number {
   };
 }
 
-function createAsphaltTextures(maxAnisotropy: number): {
-  map: THREE.CanvasTexture;
-  roughnessMap: THREE.CanvasTexture;
-} {
-  const size = 512;
-  const rand = createSeededRand(1337);
+const ROAD_NOISE_GLSL = /* glsl */ `
+  varying vec3 vRoadWorldPos;
+  varying vec3 vRoadMeta; // x = laneU [0..1], y = curve s (m), z = isWetZone
 
-  // Diffuse / Albedo canvas (SRGB)
-  const diffCanvas = document.createElement('canvas');
-  diffCanvas.width = size;
-  diffCanvas.height = size;
-  const dctx = diffCanvas.getContext('2d')!;
-
-  // Readable medium-dark Himalayan charcoal asphalt (clear contrast vs dark green forest)
-  dctx.fillStyle = '#3a4048';
-  dctx.fillRect(0, 0, size, size);
-
-  // Mineral aggregate speckle
-  for (let i = 0; i < 20000; i++) {
-    const x = rand() * size;
-    const y = rand() * size;
-    const v = Math.floor(46 + rand() * 52);
-    const s = rand() < 0.78 ? 1.6 : 2.8;
-    dctx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
-    dctx.fillRect(x, y, s, s);
+  float rdHash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
   }
 
-  // Subtle darker polished tire-track lanes
-  for (const laneCenter of [0.28, 0.72]) {
-    const grad = dctx.createLinearGradient(
-      size * (laneCenter - 0.14),
-      0,
-      size * (laneCenter + 0.14),
-      0
+  float rdNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(rdHash(i + vec2(0.0, 0.0)), rdHash(i + vec2(1.0, 0.0)), u.x),
+      mix(rdHash(i + vec2(0.0, 1.0)), rdHash(i + vec2(1.0, 1.0)), u.x),
+      u.y
     );
-    grad.addColorStop(0, 'rgba(18,22,28,0)');
-    grad.addColorStop(0.5, 'rgba(18,22,28,0.28)');
-    grad.addColorStop(1, 'rgba(18,22,28,0)');
-    dctx.fillStyle = grad;
-    dctx.fillRect(size * (laneCenter - 0.14), 0, size * 0.28, size);
   }
 
-  // Subtle asphalt repair patches
-  for (let i = 0; i < 8; i++) {
-    dctx.fillStyle = 'rgba(26, 30, 36, 0.34)';
-    const pw = 24 + rand() * 52;
-    const ph = 28 + rand() * 72;
-    dctx.fillRect(rand() * (size - pw), rand() * (size - ph), pw, ph);
+  float rdFbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 4; i++) {
+      v += a * rdNoise(p);
+      p *= 2.03;
+      a *= 0.5;
+    }
+    return v;
   }
-
-  // Solid white edge lines painted directly into texture (zero z-fighting)
-  dctx.fillStyle = '#eceee8';
-  dctx.fillRect(size * 0.044, 0, size * 0.022, size);
-  dctx.fillRect(size * 0.934, 0, size * 0.022, size);
-
-  // Dashed yellow center line (2 dashes per repeating tile)
-  dctx.fillStyle = '#f4c430';
-  dctx.fillRect(size * 0.488, size * 0.06, size * 0.024, size * 0.34);
-  dctx.fillRect(size * 0.488, size * 0.56, size * 0.024, size * 0.34);
-
-  // Light weathering specks across paint lines so they feel authentic
-  for (let i = 0; i < 700; i++) {
-    const x = rand() * size;
-    const y = rand() * size;
-    dctx.fillStyle = 'rgba(58,64,72,0.38)';
-    dctx.fillRect(x, y, 2.2, 3.8);
-  }
-
-  // Roughness canvas (linear: darker = shinier wet wheel tracks, lighter = rougher aggregate)
-  const roughCanvas = document.createElement('canvas');
-  roughCanvas.width = size;
-  roughCanvas.height = size;
-  const rctx = roughCanvas.getContext('2d')!;
-  rctx.fillStyle = '#c2c2c2';
-  rctx.fillRect(0, 0, size, size);
-
-  for (const laneCenter of [0.28, 0.72]) {
-    const rGrad = rctx.createLinearGradient(
-      size * (laneCenter - 0.14),
-      0,
-      size * (laneCenter + 0.14),
-      0
-    );
-    rGrad.addColorStop(0, 'rgba(80,80,80,0)');
-    rGrad.addColorStop(0.5, 'rgba(80,80,80,0.82)');
-    rGrad.addColorStop(1, 'rgba(80,80,80,0)');
-    rctx.fillStyle = rGrad;
-    rctx.fillRect(size * (laneCenter - 0.14), 0, size * 0.28, size);
-  }
-
-  for (let i = 0; i < 8000; i++) {
-    const x = rand() * size;
-    const y = rand() * size;
-    const v = Math.floor(155 + rand() * 80);
-    rctx.fillStyle = `rgb(${v},${v},${v})`;
-    rctx.fillRect(x, y, 2, 2);
-  }
-
-  const map = new THREE.CanvasTexture(diffCanvas);
-  map.wrapS = THREE.RepeatWrapping;
-  map.wrapT = THREE.RepeatWrapping;
-  map.anisotropy = maxAnisotropy;
-  map.colorSpace = THREE.SRGBColorSpace;
-
-  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
-  roughnessMap.wrapS = THREE.RepeatWrapping;
-  roughnessMap.wrapT = THREE.RepeatWrapping;
-  roughnessMap.anisotropy = maxAnisotropy;
-  roughnessMap.colorSpace = THREE.NoColorSpace;
-
-  return { map, roughnessMap };
-}
+`;
 
 function createGravelTexture(maxAnisotropy: number): THREE.CanvasTexture {
   const size = 256;
@@ -275,40 +192,21 @@ function buildShoulderRibbon(
   return geo;
 }
 
-function createPuddleTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
-  const rand = createSeededRand(4242);
-
-  ctx.clearRect(0, 0, size, size);
-  // Organic multi-lobe radial puddle mask fading smoothly to 0 at edges
-  for (let i = 0; i < 6; i++) {
-    const cx = size * 0.5 + (rand() - 0.5) * 18;
-    const cy = size * 0.5 + (rand() - 0.5) * 18;
-    const r = size * (0.28 + rand() * 0.14);
-    const g = ctx.createRadialGradient(cx, cy, r * 0.15, cx, cy, r);
-    g.addColorStop(0.0, 'rgba(20, 32, 42, 0.92)');
-    g.addColorStop(0.62, 'rgba(24, 38, 48, 0.72)');
-    g.addColorStop(0.86, 'rgba(28, 44, 54, 0.25)');
-    g.addColorStop(1.0, 'rgba(28, 44, 54, 0.0)');
-    ctx.fillStyle = g;
-    ctx.beginPath();
-    ctx.arc(cx, cy, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.anisotropy = maxAnisotropy;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
 export function buildRoadMesh(track: TrackSpline, maxAnisotropy: number): RoadAssets {
   const group = new THREE.Group();
-  const { map, roughnessMap } = createAsphaltTextures(maxAnisotropy);
+  const texLoader = new THREE.TextureLoader();
+  const base = import.meta.env.BASE_URL;
+  const loadRoadMap = (file: string, srgb: boolean) => {
+    const tex = texLoader.load(`${base}textures/road/${file}`);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = maxAnisotropy;
+    tex.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    return tex;
+  };
+  const map = loadRoadMap('asphalt_diff_2k.webp', true);
+  const normalMap = loadRoadMap('asphalt_nor_gl_2k.webp', false);
+  const roughnessMap = loadRoadMap('asphalt_rough_2k.webp', false);
   const gravelMap = createGravelTexture(maxAnisotropy);
   const railTex = createGuardRailTexture(maxAnisotropy);
 
@@ -320,6 +218,7 @@ export function buildRoadMesh(track: TrackSpline, maxAnisotropy: number): RoadAs
   const positions = new Float32Array(n * cols * 3);
   const normals = new Float32Array(n * cols * 3);
   const uvs = new Float32Array(n * cols * 2);
+  const roadMeta = new Float32Array(n * cols * 3);
   const colors = new Float32Array(n * cols * 3);
   const indices: number[] = [];
 
@@ -328,11 +227,12 @@ export function buildRoadMesh(track: TrackSpline, maxAnisotropy: number): RoadAs
   for (let i = 0; i < n; i++) {
     const s = samples[i];
     const halfRoad = s.roadWidth * 0.5;
-    const vCoord = s.s / 12.0;
+    // Real-scale 3.0 m tile along the spline curve distance
+    const vCoord = s.s / 3.0;
 
     // Left (+left) -> Center -> Right (-left) with slight center drainage crown
     const lats = [halfRoad, 0, -halfRoad];
-    const uCoords = [0.0, 0.5, 1.0];
+    const laneUs = [0.0, 0.5, 1.0];
     const yOffsets = [0.03, 0.055, 0.03];
 
     for (let c = 0; c < cols; c++) {
@@ -350,21 +250,20 @@ export function buildRoadMesh(track: TrackSpline, maxAnisotropy: number): RoadAs
       normals[idx * 3 + 1] = s.up.y;
       normals[idx * 3 + 2] = s.up.z;
 
-      uvs[idx * 2] = uCoords[c];
+      // Real-scale 3.0 m tile across and along road
+      uvs[idx * 2] = lats[c] / 3.0;
       uvs[idx * 2 + 1] = vCoord;
 
-      // Subtle darkening in waterfall wet zone & light frost at alpine summit
+      roadMeta[idx * 3] = laneUs[c];
+      roadMeta[idx * 3 + 1] = s.s;
+      roadMeta[idx * 3 + 2] = s.isWetZone ? 1.0 : 0.0;
+
+      // Light frost dusting at alpine summit edges
       let r = 1.0;
       let g = 1.0;
       let b = 1.0;
-
-      if (s.isWetZone) {
-        r *= 0.80;
-        g *= 0.83;
-        b *= 0.88;
-      }
       if (s.snowFactor > 0.55 && c !== 1) {
-        const frost = (s.snowFactor - 0.55) * 0.28;
+        const frost = (s.snowFactor - 0.55) * 0.24;
         r = r * (1 - frost) + 0.90 * frost;
         g = g * (1 - frost) + 0.94 * frost;
         b = b * (1 - frost) + 1.0 * frost;
@@ -392,21 +291,144 @@ export function buildRoadMesh(track: TrackSpline, maxAnisotropy: number): RoadAs
   roadGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   roadGeo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
   roadGeo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  roadGeo.setAttribute('aRoadMeta', new THREE.BufferAttribute(roadMeta, 3));
   roadGeo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   roadGeo.setIndex(indices);
+
+  const roadUniforms = {
+    uWetness: { value: 1.0 },
+    uBaseRough: { value: 0.68 },
+  };
 
   const asphaltMaterial = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map,
+    normalMap,
+    normalScale: new THREE.Vector2(1.0, 1.0),
     roughnessMap,
     vertexColors: true,
-    roughness: 0.30,
+    roughness: 1.0,
     metalness: 0.0,
-    envMapIntensity: 1.75,
+    envMapIntensity: 0.95,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
+
+  asphaltMaterial.customProgramCacheKey = () => 'manali-road-pbr-v1';
+  asphaltMaterial.onBeforeCompile = (shader) => {
+    shader.uniforms.uWetness = roadUniforms.uWetness;
+    shader.uniforms.uBaseRough = roadUniforms.uBaseRough;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>\nattribute vec3 aRoadMeta;\nvarying vec3 vRoadWorldPos;\nvarying vec3 vRoadMeta;`
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>\nvRoadWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvRoadMeta = aRoadMeta;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>\nuniform float uWetness;\nuniform float uBaseRough;\n${ROAD_NOISE_GLSL}`
+      )
+      .replace(
+        '#include <map_fragment>',
+        `#ifdef USE_MAP
+          float rdAntiTile = smoothstep(0.30, 0.70, rdFbm(vRoadWorldPos.xz * 0.14));
+          vec2 rdUvB = vMapUv * 0.63 + vec2(3.17, 5.41);
+          vec4 rdTexA = texture2D(map, vMapUv);
+          vec4 rdTexB = texture2D(map, rdUvB);
+          vec4 sampledDiffuseColor = mix(rdTexA, rdTexB, rdAntiTile);
+
+          float laneU = vRoadMeta.x;
+          float curveS = vRoadMeta.y;
+          float wetZone = vRoadMeta.z;
+
+          // Subtle twin wheel-track wear in both lanes
+          float trL = exp(-pow((laneU - 0.22) / 0.065, 2.0)) + exp(-pow((laneU - 0.36) / 0.065, 2.0));
+          float trR = exp(-pow((laneU - 0.64) / 0.065, 2.0)) + exp(-pow((laneU - 0.78) / 0.065, 2.0));
+          float rdTracks = clamp(trL + trR, 0.0, 1.0);
+
+          // Noise-masked puddles (boosted in wheel tracks & waterfall wet zone)
+          float rdPNoise = rdFbm(vRoadWorldPos.xz * 0.22 + vec2(2.3, -4.1));
+          float rdPuddle = smoothstep(0.60 - wetZone * 0.12 - rdTracks * 0.06, 0.72 - wetZone * 0.10, rdPNoise);
+          rdPuddle *= uWetness;
+
+          // Broken edges blending organically into wet Himalayan mud
+          float rdEdgeWarp = (rdFbm(vRoadWorldPos.xz * 0.65 + vec2(5.1, 1.7)) - 0.5) * 0.065;
+          float edgeDist = min(laneU, 1.0 - laneU);
+          float rdMudMask = 1.0 - smoothstep(0.015, 0.095, edgeDist + rdEdgeWarp);
+
+          // Paint wear noise for faded dashed yellow center line & broken white edge lines
+          float rdPaintWear = smoothstep(0.28, 0.66, rdFbm(vec2(laneU * 18.0, curveS * 0.55)));
+          float centerDash = smoothstep(0.018, 0.010, abs(laneU - 0.5)) * step(mod(curveS, 6.5), 2.75);
+          float edgeLine = (smoothstep(0.016, 0.008, abs(laneU - 0.072)) + smoothstep(0.016, 0.008, abs(laneU - 0.928))) * (1.0 - rdMudMask);
+          float yellowAlpha = centerDash * rdPaintWear * 0.72;
+          float whiteAlpha = clamp(edgeLine, 0.0, 1.0) * rdPaintWear * 0.58;
+
+          sampledDiffuseColor.rgb *= mix(1.0, 0.78, rdTracks * 0.65 + wetZone * 0.22);
+          sampledDiffuseColor.rgb = mix(sampledDiffuseColor.rgb, vec3(0.76, 0.52, 0.06), yellowAlpha);
+          sampledDiffuseColor.rgb = mix(sampledDiffuseColor.rgb, vec3(0.72, 0.74, 0.70), whiteAlpha);
+          sampledDiffuseColor.rgb *= mix(1.0, 0.56, rdPuddle);
+          sampledDiffuseColor.rgb = mix(sampledDiffuseColor.rgb, vec3(0.032, 0.038, 0.024), rdMudMask);
+
+          diffuseColor *= sampledDiffuseColor;
+        #endif`
+      )
+      .replace(
+        '#include <roughnessmap_fragment>',
+        `float roughnessFactor = roughness;
+        #ifdef USE_ROUGHNESSMAP
+          float rdRoughTile = smoothstep(0.30, 0.70, rdFbm(vRoadWorldPos.xz * 0.14));
+          vec2 rdRoughUvB = vRoughnessMapUv * 0.63 + vec2(3.17, 5.41);
+          float rdRoughSample = mix(texture2D(roughnessMap, vRoughnessMapUv).g, texture2D(roughnessMap, rdRoughUvB).g, rdRoughTile);
+          roughnessFactor = clamp(rdRoughSample * (uBaseRough / 0.72), 0.45, 0.95);
+
+          float rLaneU = vRoadMeta.x;
+          float rWetZone = vRoadMeta.z;
+          float rTr = clamp(
+            exp(-pow((rLaneU - 0.22) / 0.065, 2.0)) + exp(-pow((rLaneU - 0.36) / 0.065, 2.0)) +
+            exp(-pow((rLaneU - 0.64) / 0.065, 2.0)) + exp(-pow((rLaneU - 0.78) / 0.065, 2.0)),
+            0.0, 1.0
+          );
+          float rPNoise = rdFbm(vRoadWorldPos.xz * 0.22 + vec2(2.3, -4.1));
+          float rPuddle = smoothstep(0.60 - rWetZone * 0.12 - rTr * 0.06, 0.72 - rWetZone * 0.10, rPNoise) * uWetness;
+          float rEdgeWarp = (rdFbm(vRoadWorldPos.xz * 0.65 + vec2(5.1, 1.7)) - 0.5) * 0.065;
+          float rMud = 1.0 - smoothstep(0.015, 0.095, min(rLaneU, 1.0 - rLaneU) + rEdgeWarp);
+
+          roughnessFactor = mix(roughnessFactor, roughnessFactor * 0.78, rTr * uWetness);
+          roughnessFactor = mix(roughnessFactor, 0.94, rMud);
+          roughnessFactor = mix(roughnessFactor, 0.08, rPuddle * (1.0 - rMud));
+        #endif`
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#ifdef USE_NORMALMAP_TANGENTSPACE
+          float rdNrmTile = smoothstep(0.30, 0.70, rdFbm(vRoadWorldPos.xz * 0.14));
+          vec2 rdNrmUvB = vNormalMapUv * 0.63 + vec2(3.17, 5.41);
+          vec3 mapNA = texture2D(normalMap, vNormalMapUv).xyz * 2.0 - 1.0;
+          vec3 mapNB = texture2D(normalMap, rdNrmUvB).xyz * 2.0 - 1.0;
+          vec3 mapN = mix(mapNA, mapNB, rdNrmTile);
+          mapN.xy *= normalScale;
+          normal = normalize(tbn * mapN);
+
+          float nLaneU = vRoadMeta.x;
+          float nWetZone = vRoadMeta.z;
+          float nTr = clamp(
+            exp(-pow((nLaneU - 0.22) / 0.065, 2.0)) + exp(-pow((nLaneU - 0.36) / 0.065, 2.0)) +
+            exp(-pow((nLaneU - 0.64) / 0.065, 2.0)) + exp(-pow((nLaneU - 0.78) / 0.065, 2.0)),
+            0.0, 1.0
+          );
+          float nPNoise = rdFbm(vRoadWorldPos.xz * 0.22 + vec2(2.3, -4.1));
+          float nPuddle = smoothstep(0.60 - nWetZone * 0.12 - nTr * 0.06, 0.72 - nWetZone * 0.10, nPNoise) * uWetness;
+          normal = normalize(mix(normal, vNormal, nPuddle * 0.90));
+        #endif`
+      );
+  };
 
   const roadMesh = new THREE.Mesh(roadGeo, asphaltMaterial);
   roadMesh.receiveShadow = true;
@@ -431,102 +453,7 @@ export function buildRoadMesh(track: TrackSpline, maxAnisotropy: number): RoadAs
   shoulderR.name = 'manali-shoulder-right';
   group.add(shoulderL, shoulderR);
 
-  // 3. Waterfall Wet-Zone Specular Sheen Strip (upward-facing winding)
-  const wetPositions: number[] = [];
-  const wetNormals: number[] = [];
-  const wetIndices: number[] = [];
-  let wv = 0;
-  for (let i = 0; i < n - 1; i++) {
-    const s0 = samples[i];
-    const s1 = samples[i + 1];
-    if (!s0.isWetZone && !s1.isWetZone) continue;
-
-    const w0 = s0.roadWidth * 0.46;
-    const w1 = s1.roadWidth * 0.46;
-    const p0L = s0.pos.clone().addScaledVector(s0.left, w0).addScaledVector(s0.up, 0.065);
-    const p0R = s0.pos.clone().addScaledVector(s0.left, -w0).addScaledVector(s0.up, 0.065);
-    const p1L = s1.pos.clone().addScaledVector(s1.left, w1).addScaledVector(s1.up, 0.065);
-    const p1R = s1.pos.clone().addScaledVector(s1.left, -w1).addScaledVector(s1.up, 0.065);
-
-    wetPositions.push(
-      p0L.x, p0L.y, p0L.z,
-      p0R.x, p0R.y, p0R.z,
-      p1L.x, p1L.y, p1L.z,
-      p1R.x, p1R.y, p1R.z
-    );
-    for (let k = 0; k < 2; k++) wetNormals.push(s0.up.x, s0.up.y, s0.up.z);
-    for (let k = 0; k < 2; k++) wetNormals.push(s1.up.x, s1.up.y, s1.up.z);
-
-    // CCW upward-facing: (p0R - p0L) x (p1L - p0L) = (-left) x (+tangent) = +up
-    wetIndices.push(wv, wv + 1, wv + 2, wv + 1, wv + 3, wv + 2);
-    wv += 4;
-  }
-
-  const wetGeo = new THREE.BufferGeometry();
-  wetGeo.setAttribute('position', new THREE.Float32BufferAttribute(wetPositions, 3));
-  wetGeo.setAttribute('normal', new THREE.Float32BufferAttribute(wetNormals, 3));
-  wetGeo.setIndex(wetIndices);
-
-  const wetStripMaterial = new THREE.MeshStandardMaterial({
-    color: 0x16222c,
-    roughness: 0.12,
-    metalness: 0.0,
-    transparent: true,
-    opacity: 0.28,
-    depthWrite: false,
-    envMapIntensity: 2.2,
-    polygonOffset: true,
-    polygonOffsetFactor: -2,
-    polygonOffsetUnits: -2,
-  });
-
-  const wetStrip = new THREE.Mesh(wetGeo, wetStripMaterial);
-  wetStrip.name = 'manali-wet-overlay';
-  group.add(wetStrip);
-
-  // 3b. Glossy Road Puddles (InstancedMesh synced with track.puddles splash triggers)
-  const puddleTex = createPuddleTexture(maxAnisotropy);
-  const puddleGeo = new THREE.PlaneGeometry(1, 1);
-  puddleGeo.rotateX(-Math.PI / 2);
-  const puddleMat = new THREE.MeshStandardMaterial({
-    map: puddleTex,
-    color: 0x263440,
-    roughness: 0.06,
-    metalness: 0.05,
-    envMapIntensity: 2.5,
-    transparent: true,
-    opacity: 0.58,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -3,
-    polygonOffsetUnits: -3,
-  });
-  let puddleInst: THREE.InstancedMesh | null = null;
-  const puddleShownMatrices: THREE.Matrix4[] = [];
-  const puddleHiddenMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
-  if (track.puddles.length > 0) {
-    puddleInst = new THREE.InstancedMesh(puddleGeo, puddleMat, track.puddles.length);
-    puddleInst.name = 'manali-puddles';
-    puddleInst.receiveShadow = true;
-    const pDummy = new THREE.Object3D();
-    const pUp = new THREE.Vector3(0, 1, 0);
-    const pQuat = new THREE.Quaternion();
-    const pYawQuat = new THREE.Quaternion();
-    for (let i = 0; i < track.puddles.length; i++) {
-      const pd = track.puddles[i];
-      pQuat.setFromUnitVectors(pUp, pd.up);
-      pYawQuat.setFromAxisAngle(pUp, (i * 1.93) % (Math.PI * 2));
-      pDummy.position.copy(pd.worldPos).addScaledVector(pd.up, 0.022);
-      pDummy.quaternion.copy(pQuat).multiply(pYawQuat);
-      const diam = pd.radius * 2.0;
-      pDummy.scale.set(diam * 0.96, 1, diam * 1.12);
-      pDummy.updateMatrix();
-      puddleShownMatrices.push(pDummy.matrix.clone());
-      puddleInst.setMatrixAt(i, pDummy.matrix);
-    }
-    puddleInst.instanceMatrix.needsUpdate = true;
-    group.add(puddleInst);
-  }
+  // (Wet sheen & puddles are now integrated directly into the 2K asphalt shader — no z-fighting overlays!)
 
   // 4. Red/White Reflective Guard Rails on Sharp Curves (InstancedMesh)
   const railGeo = new THREE.BoxGeometry(0.14, 0.34, 1.0);
@@ -623,40 +550,26 @@ export function buildRoadMesh(track: TrackSpline, maxAnisotropy: number): RoadAs
 
   const setWeather = (weather: WeatherPreset) => {
     if (weather === 'monsoon') {
-      asphaltMaterial.roughness = 0.30;
-      asphaltMaterial.envMapIntensity = 1.75;
+      roadUniforms.uWetness.value = 1.0;
+      roadUniforms.uBaseRough.value = 0.64;
+      asphaltMaterial.envMapIntensity = 0.95;
       asphaltMaterial.color.setHex(0xffffff);
-      wetStripMaterial.opacity = 0.32;
-      puddleMat.opacity = 0.58;
     } else if (weather === 'snow') {
-      asphaltMaterial.roughness = 0.42;
-      asphaltMaterial.envMapIntensity = 1.35;
+      roadUniforms.uWetness.value = 0.35;
+      roadUniforms.uBaseRough.value = 0.72;
+      asphaltMaterial.envMapIntensity = 0.90;
       asphaltMaterial.color.setHex(0xf0f4f8);
-      wetStripMaterial.opacity = 0.22;
-      puddleMat.opacity = 0.32;
     } else if (weather === 'golden') {
-      asphaltMaterial.roughness = 0.56;
-      asphaltMaterial.envMapIntensity = 1.30;
+      roadUniforms.uWetness.value = 0.14;
+      roadUniforms.uBaseRough.value = 0.82;
+      asphaltMaterial.envMapIntensity = 0.85;
       asphaltMaterial.color.setHex(0xfff4e6);
-      wetStripMaterial.opacity = 0.24;
-      puddleMat.opacity = 0.44;
     } else {
-      // morning
-      asphaltMaterial.roughness = 0.60;
-      asphaltMaterial.envMapIntensity = 1.20;
+      roadUniforms.uWetness.value = 0.05;
+      roadUniforms.uBaseRough.value = 0.85;
+      asphaltMaterial.envMapIntensity = 0.80;
       asphaltMaterial.color.setHex(0xffffff);
-      wetStripMaterial.opacity = 0.18;
-      puddleMat.opacity = 0.40;
     }
-    if (puddleInst) {
-      const showAll = weather === 'monsoon' || weather === 'snow';
-      for (let i = 0; i < track.puddles.length; i++) {
-        const visible = showAll || track.puddles[i].inWetZone;
-        puddleInst.setMatrixAt(i, visible ? puddleShownMatrices[i] : puddleHiddenMatrix);
-      }
-      puddleInst.instanceMatrix.needsUpdate = true;
-    }
-    asphaltMaterial.needsUpdate = true;
   };
 
   setWeather('monsoon');
@@ -665,28 +578,23 @@ export function buildRoadMesh(track: TrackSpline, maxAnisotropy: number): RoadAs
     roadGeo.dispose();
     shoulderGeoL.dispose();
     shoulderGeoR.dispose();
-    wetGeo.dispose();
-    puddleGeo.dispose();
     railGeo.dispose();
     postGeo.dispose();
 
     asphaltMaterial.dispose();
     shoulderMaterial.dispose();
-    wetStripMaterial.dispose();
-    puddleMat.dispose();
     railMat.dispose();
     postMat.dispose();
 
     map.dispose();
+    normalMap.dispose();
     roughnessMap.dispose();
     gravelMap.dispose();
     railTex.dispose();
-    puddleTex.dispose();
 
-    if (puddleInst) puddleInst.dispose();
     if (railInst) railInst.dispose();
     if (postInst) postInst.dispose();
   };
 
-  return { group, asphaltMaterial, wetStripMaterial, setWeather, dispose };
+  return { group, asphaltMaterial, setWeather, dispose };
 }
