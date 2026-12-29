@@ -1,6 +1,6 @@
-export type CarId = 'db12' | 'gt3rs';
+export type CarId = 'db12' | 'gt3rs' | 'huracan';
 export type GameMode = 'stage' | 'tourer';
-export type WeatherPreset = 'monsoon' | 'morning' | 'golden' | 'snow' | 'night';
+export type WeatherPreset = 'golden' | 'monsoon' | 'night';
 export type QualityPreset = 'low' | 'medium' | 'high';
 export type CameraMode = 'orbit' | 'chase' | 'close' | 'driver' | 'dashcam' | 'hood';
 export type RouteZoneId = 'forest' | 'village' | 'hairpins' | 'tunnel' | 'snow';
@@ -111,10 +111,8 @@ export interface VehicleTelemetry {
 }
 
 export const WEATHER_LABELS: Record<WeatherPreset, string> = {
-  monsoon: 'Monsoon Mist',
-  morning: 'Morning Sun',
   golden: 'Golden Hour',
-  snow: 'Light Snow',
+  monsoon: 'Monsoon Mist',
   night: 'Midnight Drive',
 };
 

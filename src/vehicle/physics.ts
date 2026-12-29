@@ -159,7 +159,7 @@ export class VehiclePhysics {
   private readonly wheelLoads: [number, number, number, number] = [0, 0, 0, 0];
   private readonly wheelForces: [number, number, number, number] = [0, 0, 0, 0];
   private readonly track: TrackSpline;
-  private weather: WeatherPreset = 'monsoon';
+  private weather: WeatherPreset = 'golden';
   private activeSpec: CarSpec = CAR_CATALOG.db12;
 
   // Rapier world & vehicle controller
@@ -387,7 +387,7 @@ export class VehiclePhysics {
 
   setWeather(weather: WeatherPreset): void {
     this.weather = weather;
-    this.headlightsOn = weather !== 'morning';
+    this.headlightsOn = weather === 'night' || weather === 'monsoon';
   }
 
   resetToStart(): void {
@@ -439,12 +439,7 @@ export class VehiclePhysics {
     );
     this.s = q.s;
     this.lateralOffset = q.lateralOffset;
-    this.surface =
-      this.weather === 'monsoon'
-        ? 'wet_tarmac'
-        : this.weather === 'snow'
-          ? 'snow_shoulder'
-          : 'tarmac';
+    this.surface = this.weather === 'monsoon' ? 'wet_tarmac' : 'tarmac';
     this.syncPreviousState();
   }
 
@@ -518,12 +513,7 @@ export class VehiclePhysics {
     const inStation = isInStationForecourt(tBefore.x, tBefore.z);
     const inComplex = this.track.isInComplexCourtyard(this.s, q.lateralOffset);
     if (inStation || inComplex) {
-      this.surface =
-        this.weather === 'monsoon'
-          ? 'wet_tarmac'
-          : this.weather === 'snow'
-            ? 'snow_shoulder'
-            : 'tarmac';
+      this.surface = this.weather === 'monsoon' ? 'wet_tarmac' : 'tarmac';
       this.offroadWarning = false;
     } else {
       this.surface = q.surfaceType;

@@ -1155,22 +1155,18 @@ export async function loadGasStation(
       fcUniforms.uWetness.value = 1.0;
       flickerIntensity = 1.0;
       streetLampBase = 22.0;
-    } else if (weather === 'snow') {
-      fcUniforms.uWetness.value = 0.35;
-      flickerIntensity = 0.85;
-      streetLampBase = 18.0;
-    } else if (weather === 'golden') {
+    } else if (weather === 'night') {
+      fcUniforms.uWetness.value = 0.08;
+      flickerIntensity = 0.95;
+      streetLampBase = 26.0;
+    } else {
       fcUniforms.uWetness.value = 0.12;
       flickerIntensity = 0.72;
       streetLampBase = 14.0;
-    } else {
-      fcUniforms.uWetness.value = 0.04;
-      flickerIntensity = 0.45;
-      streetLampBase = 5.0;
     }
     streetLampLight.intensity = streetLampBase;
   };
-  setWeather('monsoon');
+  setWeather('golden');
 
   const update = (_dt: number, time: number) => {
     if (!loaded) return;

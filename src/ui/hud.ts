@@ -38,11 +38,11 @@ export interface HudCallbacks {
 }
 
 const LOADING_TIPS: readonly string[] = [
-  'Switch between the Aston Martin DB12 (S1 878) and Porsche 911 GT3 RS Weissach (S2 924) in GARAGE.',
+  'Switch between Aston Martin DB12 (S1 878), Porsche 911 GT3 RS (S2 924), and Lamborghini Huracán (S2 912) in GARAGE.',
   'Press C in-game to cycle Chase, Close Chase, Driver POV, Dashcam, and Hood cameras.',
-  'Hold SPACE to kick the rear out on wet tarmac — the 911 GT3 RS revs cleanly to 9,000 RPM.',
+  'Hold SPACE to kick the rear out — the 911 GT3 RS revs to 9,000 RPM and the Huracán V10 screams to 8,500 RPM.',
   'Press P anytime to open the live Rapier physics & drag telemetry overlay.',
-  'Repaint either car live in the Garage with factory or custom paint swatches.',
+  'Repaint any car live in the Garage with factory or custom paint swatches.',
 ];
 
 function formatTime(sec: number): string {
@@ -88,12 +88,12 @@ export class GameHud {
   private readonly cb: HudCallbacks;
 
   private mode: GameMode = 'stage';
-  private weather: WeatherPreset = 'monsoon';
+  private weather: WeatherPreset = 'golden';
   private quality: QualityPreset = 'high';
   private activeCarId: CarId = 'db12';
   private activeTab: MenuTab = 'home';
   private lastPaceNoteId = -1;
-  private selectedPaintByCar: Record<CarId, number> = { db12: 0, gt3rs: 0 };
+  private selectedPaintByCar: Record<CarId, number> = { db12: 0, gt3rs: 0, huracan: 0 };
   private tipIdx = 0;
   private tipTimer = 0;
   private modelReady = false;
@@ -279,7 +279,7 @@ export class GameHud {
           <div class="fm-hero-header">
             <div class="fm-eyebrow">NH-3 · DILLI–MANALI EXPRESSWAY · 6.0 KM</div>
             <h1 class="fm-hero-title">MANALI<br/><span>TOURER</span></h1>
-            <p class="fm-hero-sub" id="home-event-summary">SPECIAL STAGE · MONSOON MIST · HIGH GRAPHICS</p>
+            <p class="fm-hero-sub" id="home-event-summary">SPECIAL STAGE · GOLDEN HOUR · HIGH GRAPHICS</p>
           </div>
 
           <div class="fm-home-card">
@@ -363,10 +363,8 @@ export class GameHud {
             <div class="option-row">
               <span class="option-label">Weather &amp; Lighting</span>
               <div class="pill-group" id="weather-pills">
-                <button class="pill-btn active" data-weather="monsoon">Monsoon</button>
-                <button class="pill-btn" data-weather="morning">Morning</button>
-                <button class="pill-btn" data-weather="golden">Golden</button>
-                <button class="pill-btn" data-weather="snow">Snow</button>
+                <button class="pill-btn active" data-weather="golden">Golden</button>
+                <button class="pill-btn" data-weather="monsoon">Monsoon</button>
                 <button class="pill-btn" data-weather="night">Night</button>
               </div>
             </div>
@@ -452,7 +450,7 @@ export class GameHud {
         </div>
 
         <div class="hud-quick-bar">
-          <button class="hud-pill" id="weather-pill">MONSOON</button>
+          <button class="hud-pill" id="weather-pill">GOLDEN</button>
           <button class="hud-pill" id="tc-pill">TC ON</button>
           <button class="hud-pill" id="cam-pill">CHASE</button>
           <button class="hud-pill" id="mute-pill">SFX ON</button>
@@ -772,7 +770,7 @@ export class GameHud {
     this.camPill.addEventListener('click', () => this.cb.onCycleCamera());
     this.tcPill.addEventListener('click', () => this.cb.onToggleTc());
     this.mutePill.addEventListener('click', () => this.cb.onToggleMute());
-    const weatherOrder: WeatherPreset[] = ['monsoon', 'morning', 'golden', 'snow', 'night'];
+    const weatherOrder: WeatherPreset[] = ['golden', 'monsoon', 'night'];
     this.weatherPill.addEventListener('click', () => {
       const idx = (weatherOrder.indexOf(this.weather) + 1) % weatherOrder.length;
       this.weather = weatherOrder[idx];
@@ -1124,7 +1122,7 @@ export class GameHud {
         </div>
         <div class="tc-stat">
           <div class="tc-stat-label">Weather</div>
-          <div class="tc-stat-val">${WEATHER_LABELS[record.weather]}</div>
+          <div class="tc-stat-val">${WEATHER_LABELS[record.weather] ?? record.weather}</div>
         </div>
       </div>
       <div class="tc-actions">

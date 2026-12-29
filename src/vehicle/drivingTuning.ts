@@ -122,5 +122,10 @@ export const DRIVING_TUNING = {
       launchRpm: 6000,
       downshiftRpm: 4500,
     },
+    huracan: {
+      launchForceCap: 13200,
+      launchRpm: 5500,
+      downshiftRpm: 4200,
+    },
   } satisfies Record<CarId, CarDrivingTuning>,
 } as const;

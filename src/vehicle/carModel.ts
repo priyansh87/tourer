@@ -447,7 +447,7 @@ export async function loadCarModel(
       }
 
       // Red tail-light glass & emissive brake strips
-      if (/red_glass|EXT_GLASS_RED|Tailght_EMISSIVE|EXT_TL_THIRD_BRAKE/i.test(name)) {
+      if (/red_glass|EXT_GLASS_RED|Tailght_EMISSIVE|EXT_TL_THIRD_BRAKE|Brake2Mtl|Rright1Mtl/i.test(name)) {
         const isGlass = /glass/i.test(name);
         const phys = toPhysicalClone(m, {
           color: new THREE.Color(0x9a0a0a),
@@ -468,7 +468,7 @@ export async function loadCarModel(
       }
 
       // Headlight LEDs & DRLs
-      if (/Headlight_led|EXT_HL_DRL|EXT_EMISSIVE_STRIP/i.test(name) && m instanceof THREE.MeshStandardMaterial) {
+      if (/Headlight_led|EXT_HL_DRL|EXT_EMISSIVE_STRIP|Runl1Mtl/i.test(name) && m instanceof THREE.MeshStandardMaterial) {
         const hm = m.clone();
         hm.emissive = new THREE.Color(0xeef6ff);
         hm.emissiveIntensity = 1.6;
@@ -580,7 +580,7 @@ export async function loadCarModel(
       }
     }
 
-    if (def.isFront) {
+    if (def.isFront && def.caliperName) {
       const calObj = findNodeByNameOrPattern(model, def.caliperName, def.caliperPattern);
       if (calObj) {
         steerPivot.attach(calObj);

@@ -6,10 +6,8 @@ import { CAR_CATALOG, type CarSpec } from './carCatalog';
 const MAX_PARTICLES = 960;
 
 const FOG_PRESETS: Record<WeatherPreset, { color: number; density: number }> = {
-  monsoon: { color: 0xafb9b1, density: 0.0040 },
-  morning: { color: 0xcde0ee, density: 0.0014 },
   golden: { color: 0xcfa17d, density: 0.0018 },
-  snow: { color: 0xc0c9c6, density: 0.0044 },
+  monsoon: { color: 0xafb9b1, density: 0.0040 },
   night: { color: 0x0c1424, density: 0.0025 },
 };
 
@@ -369,8 +367,8 @@ export function buildVehicleEffects(track: TrackSpline): VehicleEffects {
     uCarFwd: { value: new THREE.Vector3(0, 0, 1) },
     uCarLeft: { value: new THREE.Vector3(1, 0, 0) },
     uCamPos: { value: new THREE.Vector3() },
-    uFogColor: { value: new THREE.Color(FOG_PRESETS.monsoon.color) },
-    uFogDensity: { value: FOG_PRESETS.monsoon.density },
+    uFogColor: { value: new THREE.Color(FOG_PRESETS.golden.color) },
+    uFogDensity: { value: FOG_PRESETS.golden.density },
   };
 
   const particleMat = new THREE.ShaderMaterial({
@@ -645,7 +643,7 @@ export function buildVehicleEffects(track: TrackSpline): VehicleEffects {
     const isGravel = tel.surface === 'gravel_shoulder' || tel.surface === 'offroad';
     const isSnow = tel.surface === 'snow_shoulder';
     const isPaved = tel.surface === 'tarmac' || tel.surface === 'wet_tarmac';
-    const puddlesActive = weather === 'monsoon' || weather === 'snow';
+    const puddlesActive = weather === 'monsoon';
 
     // Per-wheel continuous emitters + puddle splash burst detection
     for (let w = 0; w < 4; w++) {

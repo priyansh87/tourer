@@ -22,20 +22,6 @@ interface GradeSettings {
 }
 
 const WEATHER_GRADES: Record<WeatherPreset, GradeSettings> = {
-  monsoon: {
-    exposure: 0.96,
-    saturation: 0.86,
-    foliageWarmth: 0.52,
-    vignetteStrength: 0.28,
-    bloomStrength: 0.38,
-  },
-  morning: {
-    exposure: 1.04,
-    saturation: 0.96,
-    foliageWarmth: 0.26,
-    vignetteStrength: 0.16,
-    bloomStrength: 0.30,
-  },
   golden: {
     exposure: 1.02,
     saturation: 0.98,
@@ -43,12 +29,12 @@ const WEATHER_GRADES: Record<WeatherPreset, GradeSettings> = {
     vignetteStrength: 0.22,
     bloomStrength: 0.36,
   },
-  snow: {
-    exposure: 0.94,
-    saturation: 0.82,
-    foliageWarmth: 0.28,
-    vignetteStrength: 0.24,
-    bloomStrength: 0.34,
+  monsoon: {
+    exposure: 0.96,
+    saturation: 0.86,
+    foliageWarmth: 0.52,
+    vignetteStrength: 0.28,
+    bloomStrength: 0.38,
   },
   night: {
     exposure: 1.12,
@@ -154,7 +140,7 @@ export function createPostProcessing(
   // 2. Subtle bloom filtered strictly to glowing red tail lights / red start lamps
   const bloomPass = new UnrealBloomPass(
     new THREE.Vector2(width, height),
-    WEATHER_GRADES.monsoon.bloomStrength,
+    WEATHER_GRADES.golden.bloomStrength,
     0.42,
     0.78
   );
@@ -182,7 +168,7 @@ export function createPostProcessing(
     gradingPass.uniforms['uVignetteStrength'].value = g.vignetteStrength;
   };
 
-  setWeather('monsoon');
+  setWeather('golden');
 
   const setSize = (w: number, h: number, pixelRatio: number) => {
     const safeW = Math.max(1, w);

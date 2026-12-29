@@ -2,7 +2,14 @@ import * as THREE from 'three';
 import './ui/styles.css';
 import { TrackSpline } from './track/spline';
 import { generatePaceNotes, getActivePaceNote } from './track/paceNotes';
-import { buildRoadMesh, loadGuardrailModel, type RoadAssets, type GuardrailAssets } from './track/roadMesh';
+import {
+  buildRoadMesh,
+  loadGuardrailModel,
+  loadTunnelModel,
+  type RoadAssets,
+  type GuardrailAssets,
+  type TunnelAssets,
+} from './track/roadMesh';
 import { buildTerrain } from './track/terrain';
 import { createAtmosphere, loadNightStars } from './world/atmosphere';
 import { createPostProcessing } from './post/postProcessing';
@@ -80,6 +87,7 @@ function main(): void {
   const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
   let road: RoadAssets | null = null;
   let guardrailAssets: GuardrailAssets | null = null;
+  let tunnelAssets: TunnelAssets | null = null;
   let sceneryAssets: WorldSceneryAssets | null = null;
   let chunkScenery: ChunkScenery | null = null;
 
@@ -115,7 +123,7 @@ function main(): void {
   // State machine
   let gameState: GameState = 'brand';
   let gameMode: GameMode = 'stage';
-  let weather: WeatherPreset = 'monsoon';
+  let weather: WeatherPreset = 'golden';
   let quality: QualityPreset = 'high';
   let personalBest = loadPb();
   let wireframeOn = false;
@@ -407,6 +415,10 @@ function main(): void {
       railPct = pct;
       updateCombinedProgress();
     }),
+    loadTunnelModel(maxAnisotropy).catch((err: unknown) => {
+      console.warn('Tunnel GLB load failed, using procedural fallback:', err);
+      return null;
+    }),
     loadWorldSceneryAssets(maxAnisotropy, (pct) => {
       sceneryPct = pct;
       updateCombinedProgress();
@@ -416,12 +428,13 @@ function main(): void {
       return null;
     }),
   ])
-    .then(([, loadedCar, loadedStation, loadedRail, loadedScenery, loadedStars]) => {
+    .then(([, loadedCar, loadedStation, loadedRail, loadedTunnel, loadedScenery, loadedStars]) => {
       if (loadedStars) {
         atmosphere.setNightStars(loadedStars);
       }
       guardrailAssets = loadedRail;
-      road = buildRoadMesh(track, maxAnisotropy, loadedRail);
+      tunnelAssets = loadedTunnel;
+      road = buildRoadMesh(track, maxAnisotropy, loadedRail, loadedTunnel);
       road.setWeather(weather);
       scene.add(road.group);
 
@@ -479,6 +492,7 @@ function main(): void {
     atmosphere.dispose();
     if (road) road.dispose();
     if (guardrailAssets) guardrailAssets.dispose();
+    if (tunnelAssets) tunnelAssets.dispose();
     if (chunkScenery) chunkScenery.dispose();
     if (sceneryAssets) sceneryAssets.dispose();
     terrain.dispose();

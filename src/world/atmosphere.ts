@@ -91,25 +91,6 @@ const PRESETS: Record<WeatherPreset, PresetConfig> = {
     stripStrength: 1.0,
     precipMode: 'rain',
   },
-  morning: {
-    skyTop: '#3e73ab',
-    skyMid: '#8cb7dc',
-    skyBottom: '#cde0ee',
-    groundTint: '#3d4a3a',
-    sunDir: new THREE.Vector3(0.50, 0.64, 0.58),
-    sunColor: 0xfff3dc,
-    sunIntensity: 1.95,
-    hemiSky: 0xc0daf0,
-    hemiGround: 0x3c4836,
-    hemiIntensity: 1.05,
-    rimColor: 0xd4e8f8,
-    rimIntensity: 0.40,
-    fogColor: 0xcde0ee,
-    fogDensity: 0.0014,
-    solarGlowAlpha: 0.28,
-    stripStrength: 0.85,
-    precipMode: 'none',
-  },
   golden: {
     skyTop: '#2c3b59',
     skyMid: '#9c6e62',
@@ -128,25 +109,6 @@ const PRESETS: Record<WeatherPreset, PresetConfig> = {
     solarGlowAlpha: 0.32,
     stripStrength: 0.9,
     precipMode: 'none',
-  },
-  snow: {
-    skyTop: '#7d8a8e',
-    skyMid: '#a5b1b2',
-    skyBottom: '#c0c9c6',
-    groundTint: '#555f5d',
-    sunDir: new THREE.Vector3(0.22, 0.78, 0.58),
-    sunColor: 0xd8e4e8,
-    sunIntensity: 0.75,
-    hemiSky: 0xc8d4d2,
-    hemiGround: 0x4b5654,
-    hemiIntensity: 1.25,
-    rimColor: 0xd2e6f5,
-    rimIntensity: 0.52,
-    fogColor: 0xc0c9c6,
-    fogDensity: 0.0044,
-    solarGlowAlpha: 0.0,
-    stripStrength: 0.95,
-    precipMode: 'snow',
   },
   night: {
     skyTop: '#03060f',
@@ -295,15 +257,15 @@ export function createAtmosphere(
 
   // Soft cool rim light separating car silhouette from dark forest background
   const rimLight = new THREE.DirectionalLight(
-    PRESETS.monsoon.rimColor,
-    PRESETS.monsoon.rimIntensity
+    PRESETS.golden.rimColor,
+    PRESETS.golden.rimIntensity
   );
   rimLight.castShadow = false;
   group.add(rimLight);
   group.add(rimLight.target);
 
-  const fog = new THREE.FogExp2(PRESETS.monsoon.fogColor, PRESETS.monsoon.fogDensity);
-  const bgColor = new THREE.Color(PRESETS.monsoon.fogColor);
+  const fog = new THREE.FogExp2(PRESETS.golden.fogColor, PRESETS.golden.fogDensity);
+  const bgColor = new THREE.Color(PRESETS.golden.fogColor);
   scene.fog = fog;
   scene.background = bgColor;
 
@@ -379,10 +341,10 @@ export function createAtmosphere(
   group.add(snowPoints);
 
   let currentEnvRT: THREE.WebGLRenderTarget | null = null;
-  let activeConfig: PresetConfig = PRESETS.monsoon;
-  let activeWeather: WeatherPreset = 'monsoon';
+  let activeConfig: PresetConfig = PRESETS.golden;
+  let activeWeather: WeatherPreset = 'golden';
   let starsRoot: THREE.Object3D | null = null;
-  const currentSunDir = PRESETS.monsoon.sunDir.clone().normalize();
+  const currentSunDir = PRESETS.golden.sunDir.clone().normalize();
 
   const setNightStars = (stars: THREE.Object3D) => {
     if (starsRoot) group.remove(starsRoot);
@@ -425,7 +387,7 @@ export function createAtmosphere(
     if (starsRoot) starsRoot.visible = weather === 'night';
   };
 
-  setWeather('monsoon');
+  setWeather('golden');
 
   const update = (
     dt: number,

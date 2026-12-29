@@ -17,6 +17,13 @@ export interface GuardrailAssets {
   dispose(): void;
 }
 
+export interface TunnelAssets {
+  tunnelGeo: THREE.BufferGeometry;
+  material: THREE.MeshStandardMaterial;
+  tileLengthM: number;
+  dispose(): void;
+}
+
 export interface RoadAssets {
   group: THREE.Group;
   asphaltMaterial: THREE.MeshStandardMaterial;
@@ -204,6 +211,112 @@ export function loadGuardrailModel(
           dispose: () => {
             railGeo.dispose();
             terminalGeo.dispose();
+            if (material.map) material.map.dispose();
+            if (material.normalMap) material.normalMap.dispose();
+            if (material.roughnessMap) material.roughnessMap.dispose();
+            if (material.metalnessMap) material.metalnessMap.dispose();
+            material.dispose();
+          },
+        });
+      },
+      (evt) => {
+        if (onProgress && evt.total > 0) {
+          onProgress((evt.loaded / evt.total) * 100);
+        }
+      },
+      (err) => reject(err)
+    );
+  });
+}
+
+/**
+ * Loads the optimized GLB tunnel model (`public/models/tunnel-road.glb`) and normalizes
+ * it so local +Z runs along the road tangent (length z in [0, tileLengthM]), centered on X,
+ * sitting slightly below the road plane (minY = -0.08) to avoid z-fighting with 2K asphalt.
+ */
+export function loadTunnelModel(
+  maxAnisotropy: number,
+  onProgress?: (pct: number) => void
+): Promise<TunnelAssets> {
+  const loader = new GLTFLoader();
+  loader.setMeshoptDecoder(MeshoptDecoder);
+  const url = `${import.meta.env.BASE_URL}models/tunnel-road.glb`;
+
+  return new Promise<TunnelAssets>((resolve, reject) => {
+    loader.load(
+      url,
+      (gltf) => {
+        gltf.scene.updateMatrixWorld(true);
+        const parts: THREE.BufferGeometry[] = [];
+        let foundMat: THREE.MeshStandardMaterial | null = null;
+
+        gltf.scene.traverse((obj) => {
+          if (!(obj instanceof THREE.Mesh)) return;
+          const geo = obj.geometry.clone();
+          geo.applyMatrix4(obj.matrixWorld);
+          if (!foundMat && obj.material instanceof THREE.MeshStandardMaterial) {
+            foundMat = obj.material.clone();
+          }
+          parts.push(geo.index ? geo.toNonIndexed() : geo);
+          if (geo.index) geo.dispose();
+        });
+
+        let tunnelGeo: THREE.BufferGeometry;
+        if (parts.length === 0) {
+          tunnelGeo = new THREE.BoxGeometry(11.6, 6.5, 50.0);
+        } else if (parts.length === 1) {
+          tunnelGeo = parts[0];
+        } else {
+          tunnelGeo = mergeGeometries(parts, false) ?? new THREE.BoxGeometry(11.6, 6.5, 50.0);
+          for (const p of parts) p.dispose();
+        }
+
+        // Source GLB runs along X (~497 m long), Y up, Z width (~62.6 m). Rotate -90 deg Y so length runs +Z.
+        tunnelGeo.rotateY(-Math.PI / 2);
+        tunnelGeo.computeBoundingBox();
+        const bb = tunnelGeo.boundingBox!;
+        const rawW = Math.max(0.5, bb.max.x - bb.min.x);
+        const rawH = Math.max(0.5, bb.max.y - bb.min.y);
+        const rawL = Math.max(1.0, bb.max.z - bb.min.z);
+
+        const targetW = 11.6;
+        const targetH = 6.5;
+        const tileLengthM = 50.0;
+
+        tunnelGeo.translate(
+          -(bb.min.x + bb.max.x) * 0.5,
+          -bb.min.y,
+          -bb.min.z
+        );
+        tunnelGeo.scale(targetW / rawW, targetH / rawH, tileLengthM / rawL);
+        tunnelGeo.translate(0, -0.08, 0);
+        tunnelGeo.computeVertexNormals();
+
+        const material =
+          foundMat ??
+          new THREE.MeshStandardMaterial({
+            color: 0x5c6063,
+            roughness: 0.85,
+            metalness: 0.06,
+          });
+        material.side = THREE.DoubleSide;
+        material.roughness = 0.85;
+        material.metalness = 0.05;
+        if (material.map) {
+          material.map.anisotropy = maxAnisotropy;
+          material.map.colorSpace = THREE.SRGBColorSpace;
+        }
+        if (material.normalMap) material.normalMap.anisotropy = maxAnisotropy;
+        if (material.roughnessMap) material.roughnessMap.anisotropy = maxAnisotropy;
+        if (material.metalnessMap) material.metalnessMap.anisotropy = maxAnisotropy;
+
+        if (onProgress) onProgress(100);
+        resolve({
+          tunnelGeo,
+          material,
+          tileLengthM,
+          dispose: () => {
+            tunnelGeo.dispose();
             if (material.map) material.map.dispose();
             if (material.normalMap) material.normalMap.dispose();
             if (material.roughnessMap) material.roughnessMap.dispose();
@@ -410,7 +523,8 @@ interface RoadChunk {
 export function buildRoadMesh(
   track: TrackSpline,
   maxAnisotropy: number,
-  guardrail: GuardrailAssets
+  guardrail: GuardrailAssets,
+  tunnelAsset: TunnelAssets | null = null
 ): RoadAssets {
   const group = new THREE.Group();
   const texLoader = new THREE.TextureLoader();
@@ -1068,7 +1182,7 @@ export function buildRoadMesh(
       // (Beas River water is rendered strictly from the foliage-kit GLB Water_Mesh in chunkScenery.ts)
     }
 
-    // 6. Atal Tunnel concrete horseshoe shell, ceiling light strips & South/North portals
+    // 6. Atal Tunnel GLB tiles (with procedural horseshoe fallback), ceiling light strips & portals
     const arcSegs = 12;
     const tHalfW = 5.4;
     const tWallH = 2.6;
@@ -1079,43 +1193,99 @@ export function buildRoadMesh(
     const lampMats: THREE.Matrix4[] = [];
     let lastLampS = -999;
 
+    const useGlbTunnel = tunnelAsset !== null && track.tunnelRange.endS > track.tunnelRange.startS;
+    if (useGlbTunnel) {
+      const tStart = track.tunnelRange.startS;
+      const tEnd = track.tunnelRange.endS;
+      const segStart = Math.max(tStart, chunkStartS);
+      const segEnd = Math.min(tEnd, chunkEndS);
+      if (segEnd > segStart + 0.5) {
+        const tileMats: THREE.Matrix4[] = [];
+        const step = tunnelAsset.tileLengthM;
+        const firstIdx = Math.floor((segStart - tStart) / step);
+        const lastIdx = Math.ceil((segEnd - tStart) / step);
+        const tmpTileScale = new THREE.Vector3(1, 1, 1);
+
+        for (let ti = firstIdx; ti < lastIdx; ti++) {
+          const s0 = tStart + ti * step;
+          if (s0 < chunkStartS - 0.1 || s0 >= chunkEndS - 0.1 || s0 >= tEnd - 0.5) continue;
+          const s1 = Math.min(s0 + step, tEnd);
+          const span = s1 - s0;
+          if (span < 1.0) continue;
+
+          const p0 = track.getSampleAtS(s0);
+          const p1 = track.getSampleAtS(s1);
+          tmpPos.copy(p0.pos).sub(origin);
+          tmpZ.subVectors(p1.pos, p0.pos);
+          const chordLen = tmpZ.length();
+          if (chordLen < 0.5) continue;
+          tmpZ.divideScalar(chordLen);
+          tmpY.set(0, 1, 0);
+          tmpX.crossVectors(tmpY, tmpZ).normalize();
+          tmpY.crossVectors(tmpZ, tmpX).normalize();
+          tmpBasis.makeBasis(tmpX, tmpY, tmpZ);
+          tmpQuat.setFromRotationMatrix(tmpBasis);
+          tmpTileScale.set(1, 1, (chordLen + 0.35) / step);
+          const m = new THREE.Matrix4();
+          m.compose(tmpPos, tmpQuat, tmpTileScale);
+          tileMats.push(m);
+        }
+
+        if (tileMats.length > 0) {
+          const tunnelInst = new THREE.InstancedMesh(
+            tunnelAsset.tunnelGeo,
+            tunnelAsset.material,
+            tileMats.length
+          );
+          for (let i = 0; i < tileMats.length; i++) {
+            tunnelInst.setMatrixAt(i, tileMats[i]);
+          }
+          tunnelInst.instanceMatrix.needsUpdate = true;
+          cGroup.add(tunnelInst);
+        }
+      }
+    }
+
     for (let k = 0; k < n; k++) {
       const s = samples[iStart + k];
       if (!s.isTunnel) {
         prevT = -1;
         continue;
       }
-      const curT = tPos.length / 3;
-      for (let a = 0; a <= arcSegs; a++) {
-        const theta = (a / arcSegs) * Math.PI;
-        const lat = Math.cos(theta) * tHalfW;
-        const h = tWallH + Math.sin(theta) * tArchR * 0.68;
-        tmpPos.copy(s.pos).addScaledVector(s.left, lat).sub(origin);
-        tPos.push(tmpPos.x, tmpPos.y + h, tmpPos.z);
-      }
-      // Side walls down to -0.5 m
-      tmpPos.copy(s.pos).addScaledVector(s.left, tHalfW).sub(origin);
-      tPos.push(tmpPos.x, tmpPos.y - 0.5, tmpPos.z);
-      tmpPos.copy(s.pos).addScaledVector(s.left, -tHalfW).sub(origin);
-      tPos.push(tmpPos.x, tmpPos.y - 0.5, tmpPos.z);
 
-      if (prevT >= 0) {
-        for (let a = 0; a < arcSegs; a++) {
-          tIdx.push(prevT + a, curT + a, prevT + a + 1, prevT + a + 1, curT + a, curT + a + 1);
+      if (!useGlbTunnel) {
+        const curT = tPos.length / 3;
+        for (let a = 0; a <= arcSegs; a++) {
+          const theta = (a / arcSegs) * Math.PI;
+          const lat = Math.cos(theta) * tHalfW;
+          const h = tWallH + Math.sin(theta) * tArchR * 0.68;
+          tmpPos.copy(s.pos).addScaledVector(s.left, lat).sub(origin);
+          tPos.push(tmpPos.x, tmpPos.y + h, tmpPos.z);
         }
-        // Left & right walls
-        const lw = arcSegs + 1;
-        const rw = arcSegs + 2;
-        tIdx.push(prevT + lw, curT + lw, prevT, prevT, curT + lw, curT);
-        tIdx.push(prevT + arcSegs, curT + arcSegs, prevT + rw, prevT + rw, curT + arcSegs, curT + rw);
+        // Side walls down to -0.5 m
+        tmpPos.copy(s.pos).addScaledVector(s.left, tHalfW).sub(origin);
+        tPos.push(tmpPos.x, tmpPos.y - 0.5, tmpPos.z);
+        tmpPos.copy(s.pos).addScaledVector(s.left, -tHalfW).sub(origin);
+        tPos.push(tmpPos.x, tmpPos.y - 0.5, tmpPos.z);
+
+        if (prevT >= 0) {
+          for (let a = 0; a < arcSegs; a++) {
+            tIdx.push(prevT + a, curT + a, prevT + a + 1, prevT + a + 1, curT + a, curT + a + 1);
+          }
+          // Left & right walls
+          const lw = arcSegs + 1;
+          const rw = arcSegs + 2;
+          tIdx.push(prevT + lw, curT + lw, prevT, prevT, curT + lw, curT);
+          tIdx.push(prevT + arcSegs, curT + arcSegs, prevT + rw, prevT + rw, curT + arcSegs, curT + rw);
+        }
+        prevT = curT;
       }
-      prevT = curT;
 
       if (s.s - lastLampS >= 22) {
         lastLampS = s.s;
         const m = new THREE.Matrix4();
         tmpPos.copy(s.pos).sub(origin);
-        tmpPos.y += tWallH + tArchR * 0.64;
+        tmpPos.y += useGlbTunnel ? 5.95 : tWallH + tArchR * 0.64;
         tmpZ.copy(s.tangent).normalize();
         tmpY.set(0, 1, 0);
         tmpX.crossVectors(tmpY, tmpZ).normalize();
@@ -1126,22 +1296,22 @@ export function buildRoadMesh(
       }
     }
 
-    if (tIdx.length > 0) {
+    if (!useGlbTunnel && tIdx.length > 0) {
       const tGeo = new THREE.BufferGeometry();
       tGeo.setAttribute('position', new THREE.Float32BufferAttribute(tPos, 3));
       tGeo.setIndex(tIdx);
       tGeo.computeVertexNormals();
       geos.push(tGeo);
       cGroup.add(new THREE.Mesh(tGeo, tunnelMat));
+    }
 
-      if (lampMats.length > 0) {
-        const lGeo = new THREE.BoxGeometry(2.6, 0.14, 0.9);
-        geos.push(lGeo);
-        const lampInst = new THREE.InstancedMesh(lGeo, tunnelLampMat, lampMats.length);
-        for (let i = 0; i < lampMats.length; i++) lampInst.setMatrixAt(i, lampMats[i]);
-        lampInst.instanceMatrix.needsUpdate = true;
-        cGroup.add(lampInst);
-      }
+    if (lampMats.length > 0) {
+      const lGeo = new THREE.BoxGeometry(2.6, 0.14, 0.9);
+      geos.push(lGeo);
+      const lampInst = new THREE.InstancedMesh(lGeo, tunnelLampMat, lampMats.length);
+      for (let i = 0; i < lampMats.length; i++) lampInst.setMatrixAt(i, lampMats[i]);
+      lampInst.instanceMatrix.needsUpdate = true;
+      cGroup.add(lampInst);
     }
 
     // Tunnel South & North Portals
@@ -1223,26 +1393,18 @@ export function buildRoadMesh(
       roadUniforms.uWetness.value = 1.0;
       roadUniforms.uBaseRough.value = 0.62;
       asphaltMaterial.envMapIntensity = 1.05;
-    } else if (weather === 'snow') {
-      roadUniforms.uWetness.value = 0.35;
-      roadUniforms.uBaseRough.value = 0.78;
-      asphaltMaterial.envMapIntensity = 0.85;
-    } else if (weather === 'golden') {
-      roadUniforms.uWetness.value = 0.45;
-      roadUniforms.uBaseRough.value = 0.74;
-      asphaltMaterial.envMapIntensity = 0.9;
     } else if (weather === 'night') {
       roadUniforms.uWetness.value = 0.52;
       roadUniforms.uBaseRough.value = 0.64;
       asphaltMaterial.envMapIntensity = 0.85;
     } else {
-      roadUniforms.uWetness.value = 0.3;
-      roadUniforms.uBaseRough.value = 0.76;
-      asphaltMaterial.envMapIntensity = 0.85;
+      roadUniforms.uWetness.value = 0.45;
+      roadUniforms.uBaseRough.value = 0.74;
+      asphaltMaterial.envMapIntensity = 0.9;
     }
   };
 
-  setWeather('monsoon');
+  setWeather('golden');
   update(0, true);
 
   const dispose = () => {

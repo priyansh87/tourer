@@ -828,7 +828,7 @@ export class TrackSpline {
         surfaceType = 'tarmac';
       } else if (isWetZone || weather === 'monsoon') {
         surfaceType = 'wet_tarmac';
-      } else if (weather === 'snow' && snowFactor > 0.35) {
+      } else if (snowFactor > 0.35) {
         surfaceType = 'snow_shoulder';
       } else {
         surfaceType = 'tarmac';
@@ -837,7 +837,7 @@ export class TrackSpline {
       surfaceType =
         nearest.isTunnel || nearest.isBridge
           ? 'tarmac'
-          : snowFactor > 0.3 || weather === 'snow'
+          : snowFactor > 0.3
             ? 'snow_shoulder'
             : 'gravel_shoulder';
     } else {
