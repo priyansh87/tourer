@@ -1,0 +1,363 @@
+import * as THREE from 'three';
+import './ui/styles.css';
+import { TrackSpline } from './track/spline';
+import { generatePaceNotes, getActivePaceNote } from './track/paceNotes';
+import { buildRoadMesh } from './track/roadMesh';
+import { buildTerrain } from './track/terrain';
+import { createAtmosphere } from './world/atmosphere';
+import { buildVegetation } from './world/vegetation';
+import { buildWorldProps } from './world/props';
+import { VehiclePhysics } from './vehicle/physics';
+import { buildSupraCar } from './vehicle/carMesh';
+import { buildCockpit } from './vehicle/cockpit';
+import { buildVehicleEffects } from './vehicle/effects';
+import { CameraRig } from './camera/cameraRig';
+import { EngineAudio } from './audio/engineAudio';
+import { InputManager } from './input/inputManager';
+import { GameHud } from './ui/hud';
+import type { GameMode, GameState, QualityPreset, StageRecord, WeatherPreset } from './types';
+
+const PB_KEY = 'manali_tourer_pb_v1';
+
+function loadPb(): StageRecord | null {
+  try {
+    const raw = localStorage.getItem(PB_KEY);
+    return raw ? (JSON.parse(raw) as StageRecord) : null;
+  } catch {
+    return null;
+  }
+}
+
+function savePb(record: StageRecord): void {
+  try {
+    localStorage.setItem(PB_KEY, JSON.stringify(record));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function main(): void {
+  const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
+  const windshieldCanvas = document.getElementById('windshield-canvas') as HTMLCanvasElement;
+  const hudRoot = document.getElementById('hud-root') as HTMLElement;
+
+  const renderer = new THREE.WebGLRenderer({
+    canvas,
+    antialias: true,
+    powerPreference: 'high-performance',
+  });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.12;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.2, 4200);
+
+  // Build Manali world
+  const track = new TrackSpline();
+  const paceNotes = generatePaceNotes(track);
+  const atmosphere = createAtmosphere(scene, renderer);
+  scene.add(atmosphere.group);
+
+  const road = buildRoadMesh(track);
+  scene.add(road.group);
+
+  const terrain = buildTerrain(track);
+  scene.add(terrain.group);
+
+  const vegetation = buildVegetation(track, terrain);
+  scene.add(vegetation.group);
+
+  const props = buildWorldProps(track);
+  scene.add(props.group);
+
+  // Build Glossy Jet-Black Mk4 Supra
+  const physics = new VehiclePhysics(track);
+  const car = buildSupraCar();
+  scene.add(car.root);
+
+  const cockpit = buildCockpit(windshieldCanvas);
+  car.bodyGroup.add(cockpit.group);
+
+  const effects = buildVehicleEffects();
+  scene.add(effects.group);
+
+  const cameraRig = new CameraRig(camera);
+  const audio = new EngineAudio();
+  const inputMgr = new InputManager();
+
+  // State machine
+  let gameState: GameState = 'title';
+  let gameMode: GameMode = 'stage';
+  let weather: WeatherPreset = 'monsoon';
+  let quality: QualityPreset = 'high';
+  let personalBest = loadPb();
+
+  let countdownTimer = 0;
+  let lastBeepStep = 4;
+  let stageTime = 0;
+  let sectorTimes: [number, number, number] = [0, 0, 0];
+  let sectorPassed = [false, false];
+
+  const applyQuality = (q: QualityPreset) => {
+    quality = q;
+    vegetation.setQuality(q);
+    renderer.setPixelRatio(
+      q === 'low' ? 1 : q === 'medium' ? Math.min(window.devicePixelRatio, 1.5) : Math.min(window.devicePixelRatio, 2)
+    );
+    renderer.shadowMap.enabled = q !== 'low';
+  };
+
+  const applyWeather = (w: WeatherPreset) => {
+    weather = w;
+    atmosphere.setWeather(w);
+    road.setWeather(w);
+    physics.setWeather(w);
+  };
+
+  const startRun = (mode: GameMode, w: WeatherPreset, q: QualityPreset) => {
+    audio.unlock();
+    gameMode = mode;
+    applyWeather(w);
+    applyQuality(q);
+    physics.resetToStart();
+    effects.clear();
+    stageTime = 0;
+    sectorTimes = [0, 0, 0];
+    sectorPassed = [false, false];
+
+    cameraRig.setMode('chase');
+    car.setCockpitVisibility(false);
+    hud.setCameraLabel('chase');
+
+    if (mode === 'stage') {
+      gameState = 'countdown';
+      countdownTimer = 3.2;
+      lastBeepStep = 4;
+      props.setStartLight('red');
+      hud.setCountdownText('3', false);
+    } else {
+      gameState = 'driving';
+      props.setStartLight('green');
+      hud.showSplitToast('SCENIC TOURER — ENJOY MANALI', 'info');
+    }
+    hud.setState(gameState, gameMode);
+  };
+
+  const hud = new GameHud(hudRoot, {
+    onStart: startRun,
+    onWeatherChange: (w) => {
+      applyWeather(w);
+    },
+    onQualityChange: (q) => {
+      applyQuality(q);
+    },
+    onCycleCamera: () => {
+      if (gameState === 'title') return;
+      const mode = cameraRig.cycleDrivingMode();
+      car.setCockpitVisibility(mode === 'cockpit');
+      hud.setCameraLabel(mode);
+    },
+    onToggleMute: () => {
+      audio.unlock();
+      hud.setMuted(audio.toggleMute());
+    },
+    onResume: () => {
+      if (gameState === 'paused') {
+        gameState = 'driving';
+        hud.setState(gameState, gameMode);
+      }
+    },
+    onRestart: () => {
+      startRun(gameMode, weather, quality);
+    },
+    onSwitchMode: () => {
+      const next: GameMode = gameMode === 'stage' ? 'tourer' : 'stage';
+      startRun(next, weather, quality);
+    },
+    onMainMenu: () => {
+      gameState = 'title';
+      physics.resetToStart();
+      effects.clear();
+      cameraRig.setMode('orbit');
+      car.setCockpitVisibility(false);
+      props.setStartLight('off');
+      hud.setPersonalBest(personalBest);
+      hud.setState('title', gameMode);
+    },
+  });
+
+  hud.setPersonalBest(personalBest);
+  hud.setState('title', gameMode);
+
+  // Resize handler
+  window.addEventListener('resize', () => {
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+    renderer.setSize(w, h);
+    cockpit.resize(w, h);
+  });
+
+  // Fixed-timestep simulation loop (120 Hz physics)
+  const FIXED_DT = 1 / 120;
+  let accumulator = 0;
+  let lastTs = performance.now();
+  let elapsedClock = 0;
+
+  const loop = (now: number) => {
+    requestAnimationFrame(loop);
+    const frameDt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+    lastTs = now;
+    elapsedClock += frameDt;
+
+    const input = inputMgr.sample(frameDt);
+
+    if (input.mutePressed) {
+      audio.unlock();
+      hud.setMuted(audio.toggleMute());
+    }
+
+    if (gameState === 'driving' || gameState === 'countdown') {
+      if (input.pausePressed) {
+        gameState = 'paused';
+        hud.setState('paused', gameMode);
+      }
+      if (input.cameraPressed) {
+        const mode = cameraRig.cycleDrivingMode();
+        car.setCockpitVisibility(mode === 'cockpit');
+        hud.setCameraLabel(mode);
+      }
+      if (input.headlightsPressed) {
+        physics.headlightsOn = !physics.headlightsOn;
+      }
+      if (input.resetPressed && gameState === 'driving') {
+        physics.resetToRoad();
+        hud.showSplitToast('RESET TO ROAD', 'info');
+      }
+    } else if (gameState === 'paused' && input.pausePressed) {
+      gameState = 'driving';
+      hud.setState('driving', gameMode);
+    }
+
+    // Countdown sequence
+    if (gameState === 'countdown') {
+      countdownTimer -= frameDt;
+      const step = Math.ceil(countdownTimer);
+      if (step !== lastBeepStep && step >= 1 && step <= 3) {
+        lastBeepStep = step;
+        hud.setCountdownText(`${step}`, false);
+        props.setStartLight(step === 1 ? 'amber' : 'red');
+        audio.playBeep(440, 0.14);
+      }
+      if (countdownTimer <= 0) {
+        gameState = 'driving';
+        props.setStartLight('green');
+        audio.playBeep(880, 0.28);
+        hud.setCountdownText('GO!', true);
+        hud.setState('driving', gameMode);
+      }
+    }
+
+    // Physics stepping
+    if (gameState === 'driving' || gameState === 'countdown') {
+      accumulator += frameDt;
+      while (accumulator >= FIXED_DT) {
+        physics.step(FIXED_DT, input, gameState === 'driving');
+        if (physics.events.blowOff > 0.1) {
+          audio.triggerBlowOff(physics.events.blowOff);
+        }
+        if (physics.events.wallHit > 0.08) {
+          audio.triggerWallHit(physics.events.wallHit);
+          cameraRig.addShake(physics.events.wallHit * 0.65);
+        }
+        accumulator -= FIXED_DT;
+      }
+
+      if (gameState === 'driving') {
+        stageTime += frameDt;
+
+        // Sector checkpoints (S1, S2)
+        if (!sectorPassed[0] && physics.s >= track.sectorLengths[0]) {
+          sectorPassed[0] = true;
+          sectorTimes[0] = stageTime;
+          if (personalBest) {
+            const diff = stageTime - personalBest.sectors[0];
+            const sign = diff <= 0 ? '' : '+';
+            hud.showSplitToast(`S1  ${sign}${diff.toFixed(2)}s`, diff <= 0 ? 'fast' : 'slow');
+          } else {
+            hud.showSplitToast(`S1  ${stageTime.toFixed(2)}s`, 'info');
+          }
+        }
+        if (!sectorPassed[1] && physics.s >= track.sectorLengths[1]) {
+          sectorPassed[1] = true;
+          sectorTimes[1] = stageTime;
+          if (personalBest) {
+            const diff = stageTime - personalBest.sectors[1];
+            const sign = diff <= 0 ? '' : '+';
+            hud.showSplitToast(`S2  ${sign}${diff.toFixed(2)}s`, diff <= 0 ? 'fast' : 'slow');
+          } else {
+            hud.showSplitToast(`S2  ${stageTime.toFixed(2)}s`, 'info');
+          }
+        }
+
+        // Finish line!
+        if (physics.s >= track.totalLength) {
+          if (gameMode === 'stage') {
+            sectorTimes[2] = stageTime;
+            const record: StageRecord = {
+              totalTime: stageTime,
+              sectors: [sectorTimes[0], sectorTimes[1], sectorTimes[2]],
+              topSpeedKmh: physics.topSpeedKmh,
+              longestDriftM: physics.longestDriftM,
+              weather,
+            };
+            const isNewPb = !personalBest || record.totalTime < personalBest.totalTime;
+            if (isNewPb) {
+              personalBest = record;
+              savePb(record);
+            }
+            gameState = 'finished';
+            audio.playBeep(987, 0.35);
+            hud.setState('finished', gameMode);
+            hud.showFinishCard(record, isNewPb, personalBest);
+          } else {
+            // In Scenic Tourer loop softly back with a toast
+            hud.showSplitToast('SUMMIT REACHED! PRESS R OR ESC', 'fast');
+            physics.resetToStart();
+          }
+        }
+      }
+    }
+
+    const tel = physics.getTelemetry();
+
+    // Update 3D car, cockpit, particles, camera, atmosphere, props, river
+    car.update(tel, physics.position, elapsedClock);
+    cockpit.update(tel, frameDt, weather, cameraRig.mode === 'cockpit' && gameState !== 'title');
+    effects.update(frameDt, physics.position, tel, weather);
+    cameraRig.update(frameDt, physics.position, tel, elapsedClock);
+    atmosphere.update(frameDt, camera.position, elapsedClock);
+    props.update(elapsedClock);
+    terrain.update(elapsedClock);
+
+    // Update procedural audio
+    audio.update(tel, gameState === 'driving' || gameState === 'countdown', input.horn);
+
+    // Update DOM HUD
+    if (gameState === 'driving' || gameState === 'countdown') {
+      const active = getActivePaceNote(paceNotes, tel.s, tel.speedMs);
+      hud.update(frameDt, tel, stageTime, active.note, active.distanceM);
+    }
+
+    renderer.render(scene, camera);
+  };
+
+  requestAnimationFrame(loop);
+}
+
+main();
