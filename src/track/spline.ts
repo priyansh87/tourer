@@ -40,6 +40,14 @@ export interface TrackQueryResult {
   surfaceType: SurfaceType;
 }
 
+export interface TerrainSampleQuery {
+  dist: number;
+  roadY: number;
+  bankDrop: number;
+  lateralOffset: number;
+  sample: TrackSample;
+}
+
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -47,6 +55,10 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+/**
+ * Single source of truth for Manali Tourer's road centerline, banking,
+ * surface zones, scenery clearance queries, and physics ground height.
+ */
 export class TrackSpline {
   readonly curve: THREE.CatmullRomCurve3;
   readonly samples: TrackSample[] = [];
@@ -60,20 +72,40 @@ export class TrackSpline {
   private readonly cellSize = 18;
   private readonly spatialGrid = new Map<string, number[]>();
 
+  // Pre-allocated output buffer so 120 Hz physics queries do zero heap allocations
+  private readonly queryOut: TrackQueryResult = {
+    sampleIndex: 0,
+    s: 0,
+    roadY: 0,
+    roadPoint: new THREE.Vector3(),
+    lateralOffset: 0,
+    distanceAbs: 0,
+    tangent: new THREE.Vector3(0, 0, 1),
+    right: new THREE.Vector3(-1, 0, 0),
+    left: new THREE.Vector3(1, 0, 0),
+    up: new THREE.Vector3(0, 1, 0),
+    curvature: 0,
+    roadWidth: 8.0,
+    shoulderWidth: 1.6,
+    isWetZone: false,
+    snowFactor: 0,
+    surfaceType: 'tarmac',
+  };
+
+  private readonly terrainOut: TerrainSampleQuery;
+
   constructor() {
     this.curve = new THREE.CatmullRomCurve3(TRACK_CONTROL_POINTS, false, 'centripetal', 0.5);
     const rawLength = this.curve.getLength();
 
-    // Find start offset corresponding to point (0, 0, 0) ~ 20m past control point 0
+    // Start offset corresponding to point (0, 0, 0) ~ 20m past control point 0
     this.startLengthOffset = 20;
     this.totalLength = rawLength - this.startLengthOffset - 40; // keep 40m runoff after finish
 
-    const N = this.sampleCount;
+    const totalSamples = this.sampleCount;
     const rawPositions: THREE.Vector3[] = [];
     const rawU: number[] = [];
 
-    // Sample uniformly across the full curve including lead-in/runoff
-    const totalSamples = N;
     for (let i = 0; i < totalSamples; i++) {
       const u = i / (totalSamples - 1);
       const pt = this.curve.getPointAt(u);
@@ -84,7 +116,7 @@ export class TrackSpline {
     }
 
     // Compute tangents & signed horizontal curvature
-    const rawCurv: number[] = new Array(totalSamples).fill(0);
+    const rawCurv: number[] = new Array<number>(totalSamples).fill(0);
     const rawTangents: THREE.Vector3[] = [];
     for (let i = 0; i < totalSamples; i++) {
       const prev = rawPositions[Math.max(0, i - 1)];
@@ -93,7 +125,6 @@ export class TrackSpline {
       rawTangents.push(tan);
     }
 
-    // Smoothed curvature via finite difference on horizontal heading
     const window = 6;
     for (let i = 0; i < totalSamples; i++) {
       const i0 = Math.max(0, i - window);
@@ -138,7 +169,7 @@ export class TrackSpline {
       const tangent = rawTangents[i];
       const curv = smoothedCurv[i];
 
-      // Never use computeFrenetFrames: build horizontal right = normalize(cross(tangent, WORLD_UP))
+      // Horizontal basis: forward = tangent, right = normalize(cross(tangent, WORLD_UP))
       const rightFlat = new THREE.Vector3().crossVectors(tangent, WORLD_UP);
       if (rightFlat.lengthSq() < 1e-6) {
         rightFlat.set(-1, 0, 0);
@@ -153,10 +184,10 @@ export class TrackSpline {
       const right = new THREE.Vector3().crossVectors(tangent, up).normalize();
       const left = right.clone().negate();
 
-      // Road slightly wider on tight hairpins, sleeker on gorge straightaways
-      const hairpinBoost = smoothstep(0.015, 0.045, Math.abs(curv)) * 1.5;
-      const roadWidth = 8.4 + hairpinBoost;
-      const shoulderWidth = 1.45;
+      // 2-lane mountain road: ~8.0 m wide (widens gently to 8.8 m on tight hairpins) + 1.6 m gravel shoulders
+      const hairpinBoost = smoothstep(0.016, 0.045, Math.abs(curv)) * 0.8;
+      const roadWidth = 8.0 + hairpinBoost;
+      const shoulderWidth = 1.6;
 
       const isWetZone = sRaw >= wetStartS && sRaw <= wetEndS;
       const snowFactor = smoothstep(TRACK_ZONES.snowStartY, TRACK_ZONES.snowFullY, pos.y);
@@ -181,7 +212,6 @@ export class TrackSpline {
       };
       this.samples.push(sample);
 
-      // Register in 2D spatial hash grid
       const cx = Math.floor(pos.x / this.cellSize);
       const cz = Math.floor(pos.z / this.cellSize);
       const key = `${cx},${cz}`;
@@ -196,6 +226,14 @@ export class TrackSpline {
     const s1 = this.totalLength * 0.34;
     const s2 = this.totalLength * 0.70;
     this.sectorLengths = [s1, s2, this.totalLength];
+
+    this.terrainOut = {
+      dist: 999,
+      roadY: 0,
+      bankDrop: 0,
+      lateralOffset: 0,
+      sample: this.samples[0],
+    };
   }
 
   getSampleAtS(s: number): TrackSample {
@@ -203,7 +241,6 @@ export class TrackSpline {
     const last = this.samples[this.samples.length - 1];
     if (s >= last.s) return last;
 
-    // Binary search
     let lo = 0;
     let hi = this.samples.length - 1;
     while (lo + 1 < hi) {
@@ -230,9 +267,52 @@ export class TrackSpline {
   }
 
   /**
+   * Projects world (x, z) onto the best adjacent segment around `bestIdx`.
+   * Returns `{ idxA, idxB, t }` where `t ∈ [0, 1]` smoothly interpolates A -> B.
+   */
+  private projectOntoAdjacentSegment(
+    x: number,
+    z: number,
+    bestIdx: number
+  ): { idxA: number; idxB: number; t: number; distSq: number } {
+    const lastIdx = this.samples.length - 1;
+    let chosenA = bestIdx;
+    let chosenB = bestIdx;
+    let chosenT = 0;
+    let bestDistSq = Infinity;
+
+    for (let offset = -1; offset <= 0; offset++) {
+      const aIdx = bestIdx + offset;
+      const bIdx = aIdx + 1;
+      if (aIdx < 0 || bIdx > lastIdx) continue;
+
+      const pa = this.samples[aIdx].pos;
+      const pb = this.samples[bIdx].pos;
+      const abx = pb.x - pa.x;
+      const abz = pb.z - pa.z;
+      const lenSq = abx * abx + abz * abz;
+      const rawT = lenSq > 1e-6 ? ((x - pa.x) * abx + (z - pa.z) * abz) / lenSq : 0;
+      const t = rawT < 0 ? 0 : rawT > 1 ? 1 : rawT;
+      const px = pa.x + abx * t;
+      const pz = pa.z + abz * t;
+      const dx = x - px;
+      const dz = z - pz;
+      const d2 = dx * dx + dz * dz;
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        chosenA = aIdx;
+        chosenB = bIdx;
+        chosenT = t;
+      }
+    }
+
+    return { idxA: chosenA, idxB: chosenB, t: chosenT, distSq: bestDistSq };
+  }
+
+  /**
    * Fast O(1) spatial hash query finding closest track sample to world (x, z).
    * If hintIndex is supplied, checks local window first so hairpin stacking
-   * never snaps to another switchback tier!
+   * never snaps to another switchback tier.
    */
   findNearestSampleIndex(x: number, z: number, hintIndex?: number): number {
     let bestIdx = -1;
@@ -257,7 +337,6 @@ export class TrackSpline {
       }
     }
 
-    // Fallback: search neighboring spatial grid cells
     const cx = Math.floor(x / this.cellSize);
     const cz = Math.floor(z / this.cellSize);
     for (let ring = 0; ring <= 4; ring++) {
@@ -283,7 +362,6 @@ export class TrackSpline {
     }
 
     if (bestIdx === -1) {
-      // Final brute-force fallback (only for far terrain vertices)
       for (let i = 0; i < this.samples.length; i += 4) {
         const p = this.samples[i].pos;
         const dx = x - p.x;
@@ -299,20 +377,17 @@ export class TrackSpline {
   }
 
   /**
-   * Nearest distance & elevation query for heightfield generation (no hint).
+   * Nearest segment-interpolated distance, road height, and bank drop for
+   * heightfield generation and strict multi-tier scenery clearance checks.
+   * Reuses a pre-allocated output object (do not retain reference across calls).
    */
-  queryTerrainSample(x: number, z: number): {
-    dist: number;
-    roadY: number;
-    lateralOffset: number;
-    sample: TrackSample;
-  } {
+  queryTerrainSample(x: number, z: number): TerrainSampleQuery {
     const cx = Math.floor(x / this.cellSize);
     const cz = Math.floor(z / this.cellSize);
     let bestIdx = -1;
     let bestDistSq = Infinity;
 
-    for (let ring = 0; ring <= 3; ring++) {
+    for (let ring = 0; ring <= 4; ring++) {
       for (let ox = -ring; ox <= ring; ox++) {
         for (let oz = -ring; oz <= ring; oz++) {
           if (Math.max(Math.abs(ox), Math.abs(oz)) !== ring) continue;
@@ -334,87 +409,133 @@ export class TrackSpline {
       if (bestIdx !== -1 && ring >= 1) break;
     }
 
+    const out = this.terrainOut;
     if (bestIdx === -1) {
-      // Vertex is far from the road (> 70 m)
-      return {
-        dist: 999,
-        roadY: 0,
-        lateralOffset: 0,
-        sample: this.samples[0],
-      };
+      out.dist = 999;
+      out.roadY = 0;
+      out.bankDrop = 0;
+      out.lateralOffset = 0;
+      out.sample = this.samples[0];
+      return out;
     }
 
-    const s = this.samples[bestIdx];
-    const dx = x - s.pos.x;
-    const dz = z - s.pos.z;
-    const dist = Math.sqrt(bestDistSq);
-    const lat = dx * s.left.x + dz * s.left.z;
-    return {
-      dist,
-      roadY: s.pos.y,
-      lateralOffset: lat,
-      sample: s,
-    };
+    const proj = this.projectOntoAdjacentSegment(x, z, bestIdx);
+    const sa = this.samples[proj.idxA];
+    const sb = this.samples[proj.idxB];
+    const t = proj.t;
+
+    const px = sa.pos.x + (sb.pos.x - sa.pos.x) * t;
+    const py = sa.pos.y + (sb.pos.y - sa.pos.y) * t;
+    const pz = sa.pos.z + (sb.pos.z - sa.pos.z) * t;
+
+    const lx = sa.left.x + (sb.left.x - sa.left.x) * t;
+    const ly = sa.left.y + (sb.left.y - sa.left.y) * t;
+    const lz = sa.left.z + (sb.left.z - sa.left.z) * t;
+
+    const dx = x - px;
+    const dz = z - pz;
+    const nearest = t < 0.5 ? sa : sb;
+    const halfTotal = nearest.roadWidth * 0.5 + nearest.shoulderWidth;
+
+    out.dist = Math.sqrt(proj.distSq);
+    out.roadY = py;
+    out.bankDrop = Math.abs(ly) * halfTotal;
+    out.lateralOffset = dx * lx + dz * lz;
+    out.sample = nearest;
+    return out;
   }
 
+  /**
+   * Zero-allocation segment-interpolated track query for 120 Hz vehicle physics.
+   * Reuses a pre-allocated TrackQueryResult object (do not retain reference across calls).
+   */
   queryTrack(
     x: number,
     z: number,
     weather: WeatherPreset,
     hintIndex?: number
   ): TrackQueryResult {
-    const idx = this.findNearestSampleIndex(x, z, hintIndex);
-    const s = this.samples[idx];
-    const dx = x - s.pos.x;
-    const dz = z - s.pos.z;
+    const bestIdx = this.findNearestSampleIndex(x, z, hintIndex);
+    const proj = this.projectOntoAdjacentSegment(x, z, bestIdx);
+    const sa = this.samples[proj.idxA];
+    const sb = this.samples[proj.idxB];
+    const t = proj.t;
+    const invT = 1 - t;
+
+    const out = this.queryOut;
+    out.roadPoint.set(
+      sa.pos.x * invT + sb.pos.x * t,
+      sa.pos.y * invT + sb.pos.y * t,
+      sa.pos.z * invT + sb.pos.z * t
+    );
+    out.tangent.set(
+      sa.tangent.x * invT + sb.tangent.x * t,
+      sa.tangent.y * invT + sb.tangent.y * t,
+      sa.tangent.z * invT + sb.tangent.z * t
+    ).normalize();
+    out.left.set(
+      sa.left.x * invT + sb.left.x * t,
+      sa.left.y * invT + sb.left.y * t,
+      sa.left.z * invT + sb.left.z * t
+    ).normalize();
+    out.right.copy(out.left).negate();
+    out.up.set(
+      sa.up.x * invT + sb.up.x * t,
+      sa.up.y * invT + sb.up.y * t,
+      sa.up.z * invT + sb.up.z * t
+    ).normalize();
+
+    const roadWidth = sa.roadWidth * invT + sb.roadWidth * t;
+    const shoulderWidth = sa.shoulderWidth * invT + sb.shoulderWidth * t;
+    const curvature = sa.curvature * invT + sb.curvature * t;
+    const snowFactor = sa.snowFactor * invT + sb.snowFactor * t;
+    const isWetZone = t < 0.5 ? sa.isWetZone : sb.isWetZone;
+
+    const dx = x - out.roadPoint.x;
+    const dz = z - out.roadPoint.z;
     // Signed lateral offset (+ = left, - = right)
-    const lateralOffset = dx * s.left.x + dz * s.left.z;
+    const lateralOffset = dx * out.left.x + dz * out.left.z;
     const distanceAbs = Math.abs(lateralOffset);
 
-    // Account for banking so car sits flush across sloped camber
-    const bankY = Math.sin(s.bankAngle) * lateralOffset;
-    // Clamp bankY offset outside road shoulder
-    const clampedLat = Math.max(
-      -(s.roadWidth * 0.5 + s.shoulderWidth),
-      Math.min(s.roadWidth * 0.5 + s.shoulderWidth, lateralOffset)
-    );
-    const roadY = s.pos.y + Math.sin(s.bankAngle) * clampedLat + (distanceAbs > s.roadWidth * 0.5 ? -0.06 : 0);
-    void bankY;
+    const halfRoad = roadWidth * 0.5;
+    const halfShoulder = halfRoad + shoulderWidth;
 
-    const halfRoad = s.roadWidth * 0.5;
-    const halfShoulder = halfRoad + s.shoulderWidth;
+    // Exact banking height matches roadMesh vertices: s.pos + s.left * lat + s.up * yOffset
+    const clampedLat = Math.max(-halfShoulder, Math.min(halfShoulder, lateralOffset));
+    const asphaltLift = 0.03;
+    const shoulderDrop =
+      distanceAbs > halfRoad
+        ? -Math.min(1, (distanceAbs - halfRoad) / shoulderWidth) * 0.09
+        : (1 - distanceAbs / halfRoad) * 0.025; // subtle center crown matching road ribbon
+    const roadY =
+      out.roadPoint.y + out.left.y * clampedLat + out.up.y * (asphaltLift + shoulderDrop);
+
     let surfaceType: SurfaceType;
     if (distanceAbs <= halfRoad) {
-      if (s.isWetZone || weather === 'monsoon') {
+      if (isWetZone || weather === 'monsoon') {
         surfaceType = 'wet_tarmac';
-      } else if (weather === 'snow' && s.snowFactor > 0.35) {
+      } else if (weather === 'snow' && snowFactor > 0.35) {
         surfaceType = 'snow_shoulder';
       } else {
         surfaceType = 'tarmac';
       }
     } else if (distanceAbs <= halfShoulder) {
-      surfaceType = s.snowFactor > 0.3 || weather === 'snow' ? 'snow_shoulder' : 'gravel_shoulder';
+      surfaceType = snowFactor > 0.3 || weather === 'snow' ? 'snow_shoulder' : 'gravel_shoulder';
     } else {
       surfaceType = 'offroad';
     }
 
-    return {
-      sampleIndex: idx,
-      s: s.s,
-      roadY,
-      roadPoint: s.pos,
-      lateralOffset,
-      distanceAbs,
-      tangent: s.tangent,
-      right: s.right,
-      left: s.left,
-      up: s.up,
-      curvature: s.curvature,
-      roadWidth: s.roadWidth,
-      shoulderWidth: s.shoulderWidth,
-      isWetZone: s.isWetZone,
-      snowFactor: s.snowFactor,
-      surfaceType,
-    };
+    out.sampleIndex = t < 0.5 ? proj.idxA : proj.idxB;
+    out.s = sa.s * invT + sb.s * t;
+    out.roadY = roadY;
+    out.lateralOffset = lateralOffset;
+    out.distanceAbs = distanceAbs;
+    out.curvature = curvature;
+    out.roadWidth = roadWidth;
+    out.shoulderWidth = shoulderWidth;
+    out.isWetZone = isWetZone;
+    out.snowFactor = snowFactor;
+    out.surfaceType = surfaceType;
+    return out;
   }
 }

@@ -6,6 +6,7 @@ import type { QualityPreset } from '../types';
 export interface VegetationAssets {
   group: THREE.Group;
   setQuality(quality: QualityPreset): void;
+  dispose(): void;
 }
 
 function seededRandom(seed: number): () => number {
@@ -36,13 +37,13 @@ export function buildVegetation(
   tier3Geo.translate(0, 12.1, 0);
 
   const foliageMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff, // tinted via instance colors
+    color: 0xffffff,
     roughness: 0.9,
-    metalness: 0.02,
+    metalness: 0.0,
     flatShading: true,
   });
 
-  // Generate candidate tree positions flanking the entire Manali road
+  // Generate candidate tree positions strictly outside road + shoulder + margin + crown radius
   const maxTrees = 2600;
   const treeMatrices: THREE.Matrix4[] = [];
   const treeColors: THREE.Color[] = [];
@@ -51,35 +52,39 @@ export function buildVegetation(
   const samples = track.samples;
   for (let i = 0; i < samples.length && treeMatrices.length < maxTrees; i += 2) {
     const s = samples[i];
-    // Trees thin out above snowline (~115–145 m)
     const density = s.elevation > 135 ? 1 : s.elevation > 105 ? 2 : 5;
     for (let k = 0; k < density; k++) {
       if (treeMatrices.length >= maxTrees) break;
       const side = rand() < 0.5 ? 1 : -1;
-      const dist = s.roadWidth * 0.5 + 6.5 + Math.pow(rand(), 1.35) * 95;
+      const scale = 0.72 + rand() * 1.15;
+      const scaleX = scale * (0.85 + rand() * 0.25);
+      const scaleY = scale * (0.9 + rand() * 0.35);
+      const scaleZ = scale * (0.85 + rand() * 0.25);
+      const treeRadius = 3.2 * Math.max(scaleX, scaleZ);
+
+      const dist = s.roadWidth * 0.5 + s.shoulderWidth + 3.2 + treeRadius + Math.pow(rand(), 1.35) * 90;
       const alongJitter = (rand() - 0.5) * 18;
       const tx = s.pos.x + s.left.x * side * dist + s.tangent.x * alongJitter;
       const tz = s.pos.z + s.left.z * side * dist + s.tangent.z * alongJitter;
 
-      // Ensure tree never spawns on ANY other switchback tier
+      // Enforce clearance across ALL switchback tiers including crown radius
       const check = track.queryTerrainSample(tx, tz);
-      if (check.dist < check.sample.roadWidth * 0.5 + 4.4) continue;
+      const minClearance = check.sample.roadWidth * 0.5 + check.sample.shoulderWidth;
+      if (check.dist < minClearance + 2.4 + treeRadius) continue;
 
       const ty = terrain.sampleHeight(tx, tz);
-      if (ty < -26) continue; // out of river water
+      if (ty < -26) continue;
 
-      const scale = 0.72 + rand() * 1.15;
       dummy.position.set(tx, ty - 0.45, tz);
       dummy.rotation.set(
         (rand() - 0.5) * 0.06,
         rand() * Math.PI * 2,
         (rand() - 0.5) * 0.06
       );
-      dummy.scale.set(scale * (0.85 + rand() * 0.25), scale * (0.9 + rand() * 0.35), scale * (0.85 + rand() * 0.25));
+      dummy.scale.set(scaleX, scaleY, scaleZ);
       dummy.updateMatrix();
       treeMatrices.push(dummy.matrix.clone());
 
-      // Rich deodar pine palette, frosted slightly at high elevation
       const hue = 0.30 + (rand() - 0.5) * 0.08;
       const sat = 0.34 + rand() * 0.18;
       const light = 0.14 + rand() * 0.10;
@@ -114,7 +119,6 @@ export function buildVegetation(
   if (t2Inst.instanceColor) t2Inst.instanceColor.needsUpdate = true;
   if (t3Inst.instanceColor) t3Inst.instanceColor.needsUpdate = true;
 
-  // Trees cast no heavy shadows for rock-solid 60 FPS; compute generous bounds
   trunkInst.frustumCulled = false;
   t1Inst.frustumCulled = false;
   t2Inst.frustumCulled = false;
@@ -122,7 +126,7 @@ export function buildVegetation(
 
   group.add(trunkInst, t1Inst, t2Inst, t3Inst);
 
-  // Himalayan Granite Boulders along road shoulders & cliff edges
+  // Himalayan Granite Boulders strictly outside road + shoulder + margin + rock radius
   const rockGeo = new THREE.IcosahedronGeometry(1.0, 1);
   const rp = rockGeo.getAttribute('position') as THREE.BufferAttribute;
   for (let i = 0; i < rp.count; i++) {
@@ -137,7 +141,7 @@ export function buildVegetation(
   const rockMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     roughness: 0.94,
-    metalness: 0.03,
+    metalness: 0.0,
     flatShading: true,
   });
 
@@ -151,17 +155,20 @@ export function buildVegetation(
     for (let k = 0; k < amt; k++) {
       if (rockMatrices.length >= maxRocks) break;
       const side = rand() < 0.5 ? 1 : -1;
-      const dist = s.roadWidth * 0.5 + 3.2 + Math.pow(rand(), 1.4) * 32;
+      const sx = 0.6 + rand() * 2.4;
+      const sy = 0.45 + rand() * 1.9;
+      const sz = 0.6 + rand() * 2.4;
+      const rockRadius = Math.max(sx, sz) * 1.2;
+
+      const dist = s.roadWidth * 0.5 + s.shoulderWidth + 2.2 + rockRadius + Math.pow(rand(), 1.4) * 30;
       const rx = s.pos.x + s.left.x * side * dist + (rand() - 0.5) * 8;
       const rz = s.pos.z + s.left.z * side * dist + (rand() - 0.5) * 8;
 
       const check = track.queryTerrainSample(rx, rz);
-      if (check.dist < check.sample.roadWidth * 0.5 + 2.4) continue;
+      const minClearance = check.sample.roadWidth * 0.5 + check.sample.shoulderWidth;
+      if (check.dist < minClearance + 1.8 + rockRadius) continue;
 
       const ry = terrain.sampleHeight(rx, rz);
-      const sx = 0.6 + rand() * 2.4;
-      const sy = 0.45 + rand() * 1.9;
-      const sz = 0.6 + rand() * 2.4;
 
       dummy.position.set(rx, ry + sy * 0.15, rz);
       dummy.rotation.set(rand() * Math.PI, rand() * Math.PI, rand() * Math.PI);
@@ -188,13 +195,13 @@ export function buildVegetation(
   rockInst.frustumCulled = false;
   group.add(rockInst);
 
-  // Alpine snowbank mounds lining Sector 3 shoulders
+  // Alpine snowbank mounds lining Sector 3 strictly outside road + shoulder + margin + radius
   const snowBankGeo = new THREE.SphereGeometry(1.0, 8, 6);
   snowBankGeo.scale(1.9, 0.42, 3.2);
   const snowBankMat = new THREE.MeshStandardMaterial({
     color: 0xdbe6f2,
     roughness: 0.78,
-    metalness: 0.04,
+    metalness: 0.0,
   });
 
   const bankMatrices: THREE.Matrix4[] = [];
@@ -202,22 +209,30 @@ export function buildVegetation(
     const s = samples[i];
     if (s.snowFactor < 0.18) continue;
     for (const side of [-1, 1]) {
-      const dist = s.roadWidth * 0.5 + s.shoulderWidth + 0.9 + rand() * 2.2;
+      const sc = 0.75 + s.snowFactor * 0.85 + rand() * 0.4;
+      const snowRadius = 1.9 * sc;
+      const dist = s.roadWidth * 0.5 + s.shoulderWidth + 2.1 + snowRadius + rand() * 2.2;
       const bx = s.pos.x + s.left.x * side * dist;
       const bz = s.pos.z + s.left.z * side * dist;
-      const by = s.pos.y - 0.1;
-      dummy.position.set(bx, by, bz);
-      dummy.lookAt(bx + s.tangent.x * 5, by, bz + s.tangent.z * 5);
-      const sc = 0.75 + s.snowFactor * 0.85 + rand() * 0.4;
+
+      // Multi-tier hairpin clearance check so snowbanks never overlap adjacent switchbacks
+      const check = track.queryTerrainSample(bx, bz);
+      const minClearance = check.sample.roadWidth * 0.5 + check.sample.shoulderWidth;
+      if (check.dist < minClearance + 2.0 + snowRadius) continue;
+
+      const by = terrain.sampleHeight(bx, bz);
+      dummy.position.set(bx, by - 0.05, bz);
+      dummy.lookAt(bx + s.tangent.x * 5, by - 0.05, bz + s.tangent.z * 5);
       dummy.scale.set(sc, sc * 0.9, sc);
       dummy.updateMatrix();
       bankMatrices.push(dummy.matrix.clone());
     }
   }
 
+  let bankInst: THREE.InstancedMesh | null = null;
   if (bankMatrices.length > 0) {
-    const bankInst = new THREE.InstancedMesh(snowBankGeo, snowBankMat, bankMatrices.length);
-    bankMatrices.forEach((m, i) => bankInst.setMatrixAt(i, m));
+    bankInst = new THREE.InstancedMesh(snowBankGeo, snowBankMat, bankMatrices.length);
+    bankMatrices.forEach((m, i) => bankInst!.setMatrixAt(i, m));
     bankInst.instanceMatrix.needsUpdate = true;
     bankInst.frustumCulled = false;
     group.add(bankInst);
@@ -236,5 +251,26 @@ export function buildVegetation(
 
   setQuality('high');
 
-  return { group, setQuality };
+  const dispose = () => {
+    trunkGeo.dispose();
+    tier1Geo.dispose();
+    tier2Geo.dispose();
+    tier3Geo.dispose();
+    rockGeo.dispose();
+    snowBankGeo.dispose();
+
+    trunkMat.dispose();
+    foliageMat.dispose();
+    rockMat.dispose();
+    snowBankMat.dispose();
+
+    trunkInst.dispose();
+    t1Inst.dispose();
+    t2Inst.dispose();
+    t3Inst.dispose();
+    rockInst.dispose();
+    if (bankInst) bankInst.dispose();
+  };
+
+  return { group, setQuality, dispose };
 }

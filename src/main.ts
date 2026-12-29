@@ -5,6 +5,7 @@ import { generatePaceNotes, getActivePaceNote } from './track/paceNotes';
 import { buildRoadMesh } from './track/roadMesh';
 import { buildTerrain } from './track/terrain';
 import { createAtmosphere } from './world/atmosphere';
+import { createPostProcessing } from './post/postProcessing';
 import { buildVegetation } from './world/vegetation';
 import { buildWorldProps } from './world/props';
 import { VehiclePhysics } from './vehicle/physics';
@@ -41,20 +42,25 @@ function main(): void {
   const windshieldCanvas = document.getElementById('windshield-canvas') as HTMLCanvasElement;
   const hudRoot = document.getElementById('hud-root') as HTMLElement;
 
+  const getCappedPixelRatio = (q: QualityPreset) =>
+    Math.min(window.devicePixelRatio, q === 'low' ? 1.0 : q === 'medium' ? 1.25 : 1.5);
+
   const renderer = new THREE.WebGLRenderer({
     canvas,
     antialias: true,
     powerPreference: 'high-performance',
   });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.setPixelRatio(getCappedPixelRatio('high'));
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.12;
+  renderer.toneMappingExposure = 0.96;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.2, 4200);
+  const post = createPostProcessing(renderer, scene, camera);
+  post.setSize(window.innerWidth, window.innerHeight, getCappedPixelRatio('high'));
 
   // Build Manali world
   const track = new TrackSpline();
@@ -62,7 +68,8 @@ function main(): void {
   const atmosphere = createAtmosphere(scene, renderer);
   scene.add(atmosphere.group);
 
-  const road = buildRoadMesh(track);
+  const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
+  const road = buildRoadMesh(track, maxAnisotropy);
   scene.add(road.group);
 
   const terrain = buildTerrain(track);
@@ -105,10 +112,10 @@ function main(): void {
   const applyQuality = (q: QualityPreset) => {
     quality = q;
     vegetation.setQuality(q);
-    renderer.setPixelRatio(
-      q === 'low' ? 1 : q === 'medium' ? Math.min(window.devicePixelRatio, 1.5) : Math.min(window.devicePixelRatio, 2)
-    );
+    const pr = getCappedPixelRatio(q);
+    renderer.setPixelRatio(pr);
     renderer.shadowMap.enabled = q !== 'low';
+    post.setSize(window.innerWidth, window.innerHeight, pr);
   };
 
   const applyWeather = (w: WeatherPreset) => {
@@ -116,6 +123,7 @@ function main(): void {
     atmosphere.setWeather(w);
     road.setWeather(w);
     physics.setWeather(w);
+    post.setWeather(w);
   };
 
   const startRun = (mode: GameMode, w: WeatherPreset, q: QualityPreset) => {
@@ -193,6 +201,17 @@ function main(): void {
   hud.setPersonalBest(personalBest);
   hud.setState('title', gameMode);
 
+  // Clean resource disposal on unload
+  window.addEventListener('beforeunload', () => {
+    post.dispose();
+    atmosphere.dispose();
+    road.dispose();
+    terrain.dispose();
+    vegetation.dispose();
+    props.dispose();
+    renderer.dispose();
+  });
+
   // Resize handler
   window.addEventListener('resize', () => {
     const w = window.innerWidth;
@@ -200,6 +219,7 @@ function main(): void {
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
     renderer.setSize(w, h);
+    post.setSize(w, h, getCappedPixelRatio(quality));
     cockpit.resize(w, h);
   });
 
@@ -341,7 +361,7 @@ function main(): void {
     cockpit.update(tel, frameDt, weather, cameraRig.mode === 'cockpit' && gameState !== 'title');
     effects.update(frameDt, physics.position, tel, weather);
     cameraRig.update(frameDt, physics.position, tel, elapsedClock);
-    atmosphere.update(frameDt, camera.position, elapsedClock);
+    atmosphere.update(frameDt, camera.position, physics.position, elapsedClock);
     props.update(elapsedClock);
     terrain.update(elapsedClock);
 
@@ -354,7 +374,7 @@ function main(): void {
       hud.update(frameDt, tel, stageTime, active.note, active.distanceM);
     }
 
-    renderer.render(scene, camera);
+    post.render();
   };
 
   requestAnimationFrame(loop);

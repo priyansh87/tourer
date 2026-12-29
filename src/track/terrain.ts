@@ -47,6 +47,7 @@ export interface TerrainAssets {
   group: THREE.Group;
   sampleHeight: (x: number, z: number) => number;
   update: (time: number) => void;
+  dispose: () => void;
 }
 
 export function buildTerrain(track: TrackSpline): TerrainAssets {
@@ -59,7 +60,8 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
   const minZ = Math.floor(track.boundsMin.z - marginZ);
   const maxZ = Math.ceil(track.boundsMax.z + marginZ);
 
-  const cellSize = 7.5;
+  // Finer 5.0 m grid keeps road cut and shoulder transition crisp with zero overhang
+  const cellSize = 5.0;
   const cols = Math.floor((maxX - minX) / cellSize) + 1;
   const rows = Math.floor((maxZ - minZ) / cellSize) + 1;
 
@@ -69,14 +71,10 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
   const indices: number[] = [];
 
   const getMacroMountain = (x: number, z: number): number => {
-    // Rising mountain ridge behind the track heading north (+Z)
     const baseClimb = smoothstep(-50, 2100, z) * 155;
-    // Deep Beas River gorge carved on the western (-X) side in Sector 1
     const gorgeMask = smoothstep(80, -180, x) * (1 - smoothstep(700, 1250, z));
     const gorgeDrop = gorgeMask * 68;
-    // Rising eastern Pir Panjal wall (+X)
     const eastWall = smoothstep(90, 390, x) * 135;
-    // Multi-octave rocky ridges
     const ridge = (fbm(x * 0.0042 + 12.3, z * 0.0042 - 7.1, 4) - 0.35) * 92;
     const fine = (fbm(x * 0.022, z * 0.022, 3) - 0.5) * 12;
     return baseClimb + eastWall - gorgeDrop + ridge + fine;
@@ -92,22 +90,26 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
       const macroY = getMacroMountain(x, z);
 
       let y: number;
-      if (q.dist < 100) {
+      if (q.dist < 110) {
         const halfRoad = q.sample.roadWidth * 0.5;
-        const innerCut = halfRoad + 1.45;
-        const blendOut = halfRoad + 30;
+        const innerCut = halfRoad + q.sample.shoulderWidth + 2.6;
+        const blendOut = innerCut + 26.0;
+        // Strictly beneath the lowest banked edge of both asphalt and gravel shoulder
+        const cutY = q.roadY - q.bankDrop - 0.32;
 
         if (q.dist <= innerCut) {
-          // Guaranteed strictly below road mesh to prevent Z-fighting!
-          y = q.roadY - 0.22;
+          y = cutY;
         } else {
           const t = smoothstep(innerCut, blendOut, q.dist);
-          // Near mountain road, carve a shelf: cliff rises slightly on positive slope side, drops gently on valley side
+          // Scale entire shelf offset (including cliff noise) by t so transition starts seamlessly at cutY
           const noiseCliff = (fbm(x * 0.018 + 4, z * 0.018 - 2, 3) - 0.42) * 18;
-          const shelfOffset = q.lateralOffset > 0 ? Math.max(-18, -t * 14 + noiseCliff * 0.4) : Math.min(28, t * 20 + Math.abs(noiseCliff));
-          const naturalY = q.roadY + shelfOffset;
-          const farBlend = smoothstep(innerCut, 68, q.dist);
-          y = (q.roadY - 0.22) * (1 - t) + (naturalY * (1 - farBlend) + macroY * farBlend) * t;
+          const shelfOffset =
+            q.lateralOffset > 0
+              ? Math.max(-18, (-14 + noiseCliff * 0.4) * t)
+              : Math.min(28, (20 + Math.abs(noiseCliff)) * t);
+          const naturalY = cutY + shelfOffset;
+          const farBlend = smoothstep(innerCut, 76, q.dist);
+          y = cutY * (1 - t) + (naturalY * (1 - farBlend) + macroY * farBlend) * t;
         }
       } else {
         y = macroY;
@@ -138,11 +140,11 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
 
   // Biome vertex coloring: granite cliff, mossy pine floor, alpine grass, high scree, Pir Panjal snow
   const normals = geo.getAttribute('normal') as THREE.BufferAttribute;
-  const colRock = new THREE.Color(0x4b5055);
-  const colMoss = new THREE.Color(0x283726);
-  const colForest = new THREE.Color(0x213022);
-  const colMeadow = new THREE.Color(0x415235);
-  const colScree = new THREE.Color(0x5e5e62);
+  const colRock = new THREE.Color(0x52575c);
+  const colMoss = new THREE.Color(0x2d4228);
+  const colForest = new THREE.Color(0x223820);
+  const colMeadow = new THREE.Color(0x465c36);
+  const colScree = new THREE.Color(0x646468);
   const colSnow = new THREE.Color(0xdce6f0);
   const tmpColor = new THREE.Color();
 
@@ -150,7 +152,7 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
     const x = positions[i * 3];
     const y = positions[i * 3 + 1];
     const z = positions[i * 3 + 2];
-    const ny = normals.getY(i); // 1 = flat, 0 = vertical cliff
+    const ny = normals.getY(i);
     const nVal = fbm(x * 0.035 + 1.1, z * 0.035 + 3.7, 2);
 
     const slopeRock = smoothstep(0.84, 0.56, ny);
@@ -158,7 +160,6 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
       smoothstep(TRACK_ZONES.snowStartY - 8 + (nVal - 0.5) * 18, TRACK_ZONES.snowFullY + 12, y) *
       smoothstep(0.44, 0.72, ny);
 
-    // Base forest/alpine color by elevation
     const elevT = smoothstep(10, 110, y);
     tmpColor.copy(colForest).lerp(colMoss, nVal * 0.65);
     tmpColor.lerp(colMeadow, elevT * 0.45);
@@ -166,12 +167,9 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
       tmpColor.lerp(colScree, smoothstep(95, 130, y) * 0.55);
     }
 
-    // Exposed Himalayan granite cliffs on steep faces
     tmpColor.lerp(colRock, slopeRock * 0.88);
-    // Crisp high-altitude snow blanket
     tmpColor.lerp(colSnow, snowMask * 0.96);
 
-    // Darken deep Beas gorge floor slightly
     if (y < -15) {
       tmpColor.multiplyScalar(0.75);
     }
@@ -186,7 +184,7 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
   const terrainMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.92,
-    metalness: 0.02,
+    metalness: 0.0,
     flatShading: false,
   });
 
@@ -229,6 +227,7 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
     metalness: 0.04,
     flatShading: true,
   });
+  const peakGeos: THREE.BufferGeometry[] = [];
 
   for (let i = 0; i < peakCount; i++) {
     const angle = (i / peakCount) * Math.PI * 2;
@@ -251,7 +250,6 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
       cp.setX(v, vx + jitter);
       cp.setZ(v, vz + jitter * 0.8);
 
-      // Dramatic dark slate granite base transitioning sharply to dazzling snow peak
       const snowT = smoothstep(0.42, 0.58, normH + (fbm(vx * 0.02, vy * 0.02, 2) - 0.5) * 0.18);
       const col = new THREE.Color(0x3a424c).lerp(new THREE.Color(0xe6eff8), snowT);
       cColors[v * 3] = col.r;
@@ -260,6 +258,7 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
     }
     cone.setAttribute('color', new THREE.BufferAttribute(cColors, 3));
     cone.computeVertexNormals();
+    peakGeos.push(cone);
 
     const m = new THREE.Mesh(cone, peakMat);
     m.position.set(px, height * 0.34 - 40, pz);
@@ -267,7 +266,6 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
   }
   group.add(peakRingGroup);
 
-  // Bilinear height sampler for placing trees, boulders, and props flush on ground
   const sampleHeight = (x: number, z: number): number => {
     const gx = (x - minX) / cellSize;
     const gz = (z - minZ) / cellSize;
@@ -286,9 +284,17 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
   };
 
   const update = (time: number) => {
-    // Subtle shimmering river current color breathing
     riverMat.roughness = 0.12 + Math.sin(time * 1.4) * 0.025;
   };
 
-  return { group, sampleHeight, update };
+  const dispose = () => {
+    geo.dispose();
+    terrainMat.dispose();
+    riverGeo.dispose();
+    riverMat.dispose();
+    peakMat.dispose();
+    for (const pg of peakGeos) pg.dispose();
+  };
+
+  return { group, sampleHeight, update, dispose };
 }
