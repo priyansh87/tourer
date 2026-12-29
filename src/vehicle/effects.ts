@@ -18,6 +18,7 @@ export interface VehicleEffects {
   update(
     dt: number,
     carPos: THREE.Vector3,
+    carQuat: THREE.Quaternion,
     telemetry: VehicleTelemetry,
     weather: WeatherPreset
   ): void;
@@ -104,15 +105,60 @@ export function buildVehicleEffects(): VehicleEffects {
 
   let skidCursor = 0;
   let skidTimer = 0;
+  const tmpFwd = new THREE.Vector3();
+
+  const emitWheelSpray = (
+    rx: number,
+    rz: number,
+    carY: number,
+    sinY: number,
+    cosY: number,
+    emitSmoke: boolean,
+    cr: number,
+    cg: number,
+    cb: number
+  ) => {
+    spawnParticle(
+      rx + (Math.random() - 0.5) * 0.25,
+      carY + 0.14,
+      rz + (Math.random() - 0.5) * 0.25,
+      (Math.random() - 0.5) * 1.6 - sinY * 2.2,
+      0.8 + Math.random() * (emitSmoke ? 1.8 : 1.1),
+      (Math.random() - 0.5) * 1.6 - cosY * 2.2,
+      0.35 + Math.random() * 0.35,
+      cr,
+      cg,
+      cb
+    );
+  };
+
+  const stampSkid = (
+    rx: number,
+    rz: number,
+    carY: number,
+    pitch: number,
+    yaw: number,
+    speedMs: number
+  ) => {
+    dummy.position.set(rx, carY + 0.055, rz);
+    dummy.rotation.set(pitch * 0.4, yaw, 0);
+    dummy.scale.set(1, 1, Math.max(0.8, speedMs * 0.06));
+    dummy.updateMatrix();
+    skidInst.setMatrixAt(skidCursor, dummy.matrix);
+    skidCursor = (skidCursor + 1) % maxSkids;
+  };
 
   const update = (
     dt: number,
     carPos: THREE.Vector3,
+    carQuat: THREE.Quaternion,
     tel: VehicleTelemetry,
     weather: WeatherPreset
   ) => {
-    const sinY = Math.sin(tel.yaw);
-    const cosY = Math.cos(tel.yaw);
+    tmpFwd.set(0, 0, 1).applyQuaternion(carQuat);
+    const yaw = Math.atan2(tmpFwd.x, tmpFwd.z);
+    const sinY = Math.sin(yaw);
+    const cosY = Math.cos(yaw);
     // Car forward = (sinY, 0, cosY), left = (cosY, 0, -sinY); DB12 rear axle Z = -1.395, half-track = 0.842
     const rearL_x = carPos.x - sinY * 1.395 + cosY * 0.842;
     const rearL_z = carPos.z - cosY * 1.395 - sinY * 0.842;
@@ -126,24 +172,12 @@ export function buildVehicleEffects(): VehicleEffects {
 
     if (emitSpray || emitSmoke) {
       const rate = emitSmoke ? 2 : 1;
+      const cr = isSnow ? 0.92 : isWet ? 0.78 : 0.88;
+      const cg = isSnow ? 0.95 : isWet ? 0.84 : 0.88;
+      const cb = isSnow ? 1.0 : isWet ? 0.92 : 0.90;
       for (let k = 0; k < rate; k++) {
-        const cr = isSnow ? 0.92 : isWet ? 0.78 : 0.88;
-        const cg = isSnow ? 0.95 : isWet ? 0.84 : 0.88;
-        const cb = isSnow ? 1.0 : isWet ? 0.92 : 0.90;
-        for (const [rx, rz] of [[rearL_x, rearL_z], [rearR_x, rearR_z]]) {
-          spawnParticle(
-            rx + (Math.random() - 0.5) * 0.25,
-            carPos.y + 0.14,
-            rz + (Math.random() - 0.5) * 0.25,
-            (Math.random() - 0.5) * 1.6 - sinY * 2.2,
-            0.8 + Math.random() * (emitSmoke ? 1.8 : 1.1),
-            (Math.random() - 0.5) * 1.6 - cosY * 2.2,
-            0.35 + Math.random() * 0.35,
-            cr,
-            cg,
-            cb
-          );
-        }
+        emitWheelSpray(rearL_x, rearL_z, carPos.y, sinY, cosY, emitSmoke, cr, cg, cb);
+        emitWheelSpray(rearR_x, rearR_z, carPos.y, sinY, cosY, emitSmoke, cr, cg, cb);
       }
       pGeo.getAttribute('color').needsUpdate = true;
     }
@@ -152,14 +186,8 @@ export function buildVehicleEffects(): VehicleEffects {
     skidTimer += dt;
     if ((tel.slipIntensity > 0.28 || tel.braking) && tel.speedKmh > 20 && skidTimer > 0.03) {
       skidTimer = 0;
-      for (const [rx, rz] of [[rearL_x, rearL_z], [rearR_x, rearR_z]]) {
-        dummy.position.set(rx, carPos.y + 0.055, rz);
-        dummy.rotation.set(tel.pitch * 0.4, tel.yaw, 0);
-        dummy.scale.set(1, 1, Math.max(0.8, tel.speedMs * 0.06));
-        dummy.updateMatrix();
-        skidInst.setMatrixAt(skidCursor, dummy.matrix);
-        skidCursor = (skidCursor + 1) % maxSkids;
-      }
+      stampSkid(rearL_x, rearL_z, carPos.y, tel.pitch, yaw, tel.speedMs);
+      stampSkid(rearR_x, rearR_z, carPos.y, tel.pitch, yaw, tel.speedMs);
       skidInst.instanceMatrix.needsUpdate = true;
     }
 

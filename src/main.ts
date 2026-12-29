@@ -8,7 +8,7 @@ import { createAtmosphere } from './world/atmosphere';
 import { createPostProcessing } from './post/postProcessing';
 import { buildVegetation } from './world/vegetation';
 import { buildWorldProps } from './world/props';
-import { VehiclePhysics } from './vehicle/physics';
+import { createInterpolatedPose, VehiclePhysics } from './vehicle/physics';
 import { loadCarModel, type CarModel } from './vehicle/carModel';
 import { buildCockpit } from './vehicle/cockpit';
 import { buildVehicleEffects } from './vehicle/effects';
@@ -42,15 +42,15 @@ function main(): void {
   const windshieldCanvas = document.getElementById('windshield-canvas') as HTMLCanvasElement;
   const hudRoot = document.getElementById('hud-root') as HTMLElement;
 
-  const getCappedPixelRatio = (q: QualityPreset) =>
-    Math.min(window.devicePixelRatio, q === 'low' ? 1.0 : q === 'medium' ? 1.25 : 1.5);
+  const getPixelRatio = () => Math.min(window.devicePixelRatio || 1, 2);
+  const initialPr = getPixelRatio();
 
   const renderer = new THREE.WebGLRenderer({
     canvas,
     antialias: true,
     powerPreference: 'high-performance',
   });
-  renderer.setPixelRatio(getCappedPixelRatio('high'));
+  renderer.setPixelRatio(initialPr);
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 0.96;
@@ -60,7 +60,7 @@ function main(): void {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.2, 4200);
   const post = createPostProcessing(renderer, scene, camera);
-  post.setSize(window.innerWidth, window.innerHeight, getCappedPixelRatio('high'));
+  post.setSize(window.innerWidth, window.innerHeight, initialPr);
 
   // Build Manali world
   const track = new TrackSpline();
@@ -83,6 +83,7 @@ function main(): void {
 
   // Vehicle physics, cockpit & tyre effects (GLB car loads asynchronously below)
   const physics = new VehiclePhysics(track);
+  const renderPose = createInterpolatedPose();
   let car: CarModel | null = null;
   const cockpit = buildCockpit(windshieldCanvas);
 
@@ -110,7 +111,7 @@ function main(): void {
   const applyQuality = (q: QualityPreset) => {
     quality = q;
     vegetation.setQuality(q);
-    const pr = getCappedPixelRatio(q);
+    const pr = getPixelRatio();
     renderer.setPixelRatio(pr);
     renderer.shadowMap.enabled = q !== 'low';
     post.setSize(window.innerWidth, window.innerHeight, pr);
@@ -124,6 +125,21 @@ function main(): void {
     post.setWeather(w);
   };
 
+  const FIXED_DT = 1 / 120;
+  let accumulator = 0;
+  let lastTs = performance.now();
+  let elapsedClock = 0;
+
+  const resetFrameClock = () => {
+    lastTs = performance.now();
+    accumulator = 0;
+  };
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) resetFrameClock();
+  });
+  window.addEventListener('focus', resetFrameClock);
+
   const startRun = (mode: GameMode, w: WeatherPreset, q: QualityPreset) => {
     if (!car) return; // Do not start countdown until car model is ready
     audio.unlock();
@@ -135,8 +151,10 @@ function main(): void {
     stageTime = 0;
     sectorTimes = [0, 0, 0];
     sectorPassed = [false, false];
+    resetFrameClock();
 
     cameraRig.setMode('chase');
+    cameraRig.snap();
     car.setCockpitVisibility(false);
     hud.setCameraLabel('chase');
 
@@ -186,6 +204,7 @@ function main(): void {
     onResume: () => {
       if (gameState === 'paused') {
         gameState = 'driving';
+        resetFrameClock();
         hud.setState(gameState, gameMode);
       }
     },
@@ -200,7 +219,9 @@ function main(): void {
       gameState = 'title';
       physics.resetToStart();
       effects.clear();
+      resetFrameClock();
       cameraRig.setMode('orbit');
+      cameraRig.snap();
       if (car) car.setCockpitVisibility(false);
       props.setStartLight('off');
       hud.setPersonalBest(personalBest);
@@ -212,7 +233,7 @@ function main(): void {
   hud.setState('title', gameMode);
 
   // Load optimized GLB car model once with progress bar & error handling
-  loadCarModel((pct) => {
+  loadCarModel(maxAnisotropy, (pct) => {
     hud.setLoadingProgress(pct);
   })
     .then((loadedCar) => {
@@ -220,7 +241,7 @@ function main(): void {
       scene.add(car.root);
       car.bodyGroup.add(cockpit.group);
       car.setWireframe(wireframeOn);
-      car.update(physics.getTelemetry(), physics.position, 0);
+      car.update(physics.getTelemetry(), physics.getInterpolatedPose(1, renderPose), 0);
       hud.setModelReady();
     })
     .catch((err: unknown) => {
@@ -263,27 +284,29 @@ function main(): void {
     }
   });
 
-  // Resize handler
+  // Resize handler (updates both renderer and composer pixel ratio & size)
   window.addEventListener('resize', () => {
     const w = window.innerWidth;
     const h = window.innerHeight;
+    const pr = getPixelRatio();
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
+    renderer.setPixelRatio(pr);
     renderer.setSize(w, h);
-    post.setSize(w, h, getCappedPixelRatio(quality));
+    post.setSize(w, h, pr);
     cockpit.resize(w, h);
   });
 
-  // Fixed-timestep simulation loop (120 Hz physics)
-  const FIXED_DT = 1 / 120;
-  let accumulator = 0;
-  let lastTs = performance.now();
-  let elapsedClock = 0;
-
+  // Fixed-timestep simulation loop (120 Hz physics with interpolated render poses)
   const loop = (now: number) => {
     requestAnimationFrame(loop);
-    const frameDt = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000));
+    const rawDt = (now - lastTs) / 1000;
     lastTs = now;
+    if (rawDt > 0.25) {
+      // Discard accumulated time after tab switches, OS sleep, or window drags
+      accumulator = 0;
+    }
+    const frameDt = Math.min(0.05, Math.max(0.0002, rawDt));
     elapsedClock += frameDt;
 
     const input = inputMgr.sample(frameDt);
@@ -308,10 +331,13 @@ function main(): void {
       }
       if (input.resetPressed && gameState === 'driving') {
         physics.resetToRoad();
+        accumulator = 0;
+        cameraRig.snap();
         hud.showSplitToast('RESET TO ROAD', 'info');
       }
     } else if (gameState === 'paused' && input.pausePressed) {
       gameState = 'driving';
+      resetFrameClock();
       hud.setState('driving', gameMode);
     }
 
@@ -334,9 +360,10 @@ function main(): void {
       }
     }
 
-    // Physics stepping
+    // 1. Physics (120 Hz fixed step)
+    let alpha = 1;
     if (car && (gameState === 'driving' || gameState === 'countdown')) {
-      accumulator += frameDt;
+      accumulator = Math.min(accumulator + frameDt, FIXED_DT * 6);
       while (accumulator >= FIXED_DT) {
         physics.step(FIXED_DT, input, gameState === 'driving');
         if (physics.events.blowOff > 0.1) {
@@ -348,6 +375,7 @@ function main(): void {
         }
         accumulator -= FIXED_DT;
       }
+      alpha = Math.max(0, Math.min(1, accumulator / FIXED_DT));
 
       if (gameState === 'driving') {
         stageTime += frameDt;
@@ -399,21 +427,35 @@ function main(): void {
           } else {
             hud.showSplitToast('SUMMIT REACHED! PRESS R OR ESC', 'fast');
             physics.resetToStart();
+            accumulator = 0;
+            cameraRig.snap();
           }
         }
       }
+    } else {
+      accumulator = 0;
     }
 
+    physics.getInterpolatedPose(alpha, renderPose);
     const tel = physics.getTelemetry();
 
-    // Update 3D car, cockpit, particles, camera, atmosphere, props, river
+    // 2. Car visuals (interpolated pose)
     if (car) {
-      car.update(tel, physics.position, elapsedClock);
+      car.update(tel, renderPose, elapsedClock);
     }
     cockpit.update(tel, frameDt, weather, cameraRig.mode === 'cockpit' && gameState !== 'title');
-    effects.update(frameDt, physics.position, tel, weather);
-    cameraRig.update(frameDt, physics.position, tel, elapsedClock);
-    atmosphere.update(frameDt, camera.position, physics.position, elapsedClock);
+    effects.update(frameDt, renderPose.position, renderPose.quaternion, tel, weather);
+
+    // 3. Camera (follows interpolated pose) + followers
+    cameraRig.update(
+      frameDt,
+      renderPose.position,
+      renderPose.quaternion,
+      renderPose.heave,
+      tel,
+      elapsedClock
+    );
+    atmosphere.update(frameDt, camera.position, renderPose.position, elapsedClock);
     props.update(elapsedClock);
     terrain.update(elapsedClock);
 
@@ -426,6 +468,7 @@ function main(): void {
       hud.update(frameDt, tel, stageTime, active.note, active.distanceM);
     }
 
+    // 4. Render
     post.render();
   };
 

@@ -56,6 +56,14 @@ function paceArrowSvg(note: PaceNote): string {
   return `<svg viewBox="0 0 40 40" width="32" height="32"><g transform="${flip}" fill="none" stroke="${color}" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"><path d="M14 34 L14 22 Q14 14 28 8"/><polyline points="21,5 30,7 26,16"/></g></svg>`;
 }
 
+const SURF_LABELS: Record<VehicleTelemetry['surface'], string> = {
+  tarmac: 'DRY TARMAC',
+  wet_tarmac: 'WET TARMAC',
+  gravel_shoulder: 'GRAVEL SHOULDER',
+  snow_shoulder: 'SNOW / ICE',
+  offroad: 'OFF ROAD',
+};
+
 export class GameHud {
   private readonly root: HTMLElement;
   private readonly cb: HudCallbacks;
@@ -63,6 +71,7 @@ export class GameHud {
   private mode: GameMode = 'stage';
   private weather: WeatherPreset = 'monsoon';
   private quality: QualityPreset = 'high';
+  private lastPaceNoteId = -1;
 
   private titleEl!: HTMLElement;
   private drivingEl!: HTMLElement;
@@ -532,7 +541,10 @@ export class GameHud {
     // Pace note banner
     if (activeNote) {
       this.pnBanner.className = `pacenote-banner sev-${activeNote.severity}`;
-      this.pnArrow.innerHTML = paceArrowSvg(activeNote);
+      if (activeNote.id !== this.lastPaceNoteId) {
+        this.lastPaceNoteId = activeNote.id;
+        this.pnArrow.innerHTML = paceArrowSvg(activeNote);
+      }
       this.pnLabel.textContent = activeNote.label;
       this.pnDist.textContent = `${noteDistM}m`;
       if (activeNote.modifier) {
@@ -548,6 +560,7 @@ export class GameHud {
         this.pnMod.classList.add('hidden');
       }
     } else {
+      this.lastPaceNoteId = -1;
       this.pnBanner.classList.add('hidden');
     }
 
@@ -569,14 +582,7 @@ export class GameHud {
       this.driftBadge.classList.add('hidden');
     }
 
-    const surfLabels: Record<VehicleTelemetry['surface'], string> = {
-      tarmac: 'DRY TARMAC',
-      wet_tarmac: 'WET TARMAC',
-      gravel_shoulder: 'GRAVEL SHOULDER',
-      snow_shoulder: 'SNOW / ICE',
-      offroad: 'OFF ROAD',
-    };
-    this.surfaceBadge.textContent = surfLabels[tel.surface];
+    this.surfaceBadge.textContent = SURF_LABELS[tel.surface];
     this.surfaceBadge.classList.toggle('warn', tel.offroadWarning || tel.surface === 'snow_shoulder');
   }
 }

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { TrackSpline } from '../track/spline';
 import type { InputState, SurfaceType, VehicleTelemetry, WeatherPreset } from '../types';
+import { damp, dampFactor } from '../utils/math';
 
 const GEAR_RATIOS = [0, 3.82, 2.36, 1.68, 1.31, 1.0, 0.79];
 const FINAL_DRIVE = 3.26;
@@ -39,8 +40,31 @@ export interface PhysicsEvents {
   wallHit: number; // intensity 0..1
 }
 
+export interface InterpolatedPose {
+  position: THREE.Vector3;
+  quaternion: THREE.Quaternion;
+  suspPitch: number;
+  suspRoll: number;
+  heave: number;
+  wheelSpin: number;
+  steerAngle: number;
+}
+
+export function createInterpolatedPose(): InterpolatedPose {
+  return {
+    position: new THREE.Vector3(),
+    quaternion: new THREE.Quaternion(),
+    suspPitch: 0,
+    suspRoll: 0,
+    heave: 0,
+    wheelSpin: 0,
+    steerAngle: 0,
+  };
+}
+
 export class VehiclePhysics {
   readonly position = new THREE.Vector3();
+  readonly quaternion = new THREE.Quaternion();
   readonly velocity = new THREE.Vector3();
   yaw = 0; // radians, + = counter-clockwise from +Z toward +X (LEFT)
   yawRate = 0;
@@ -48,6 +72,18 @@ export class VehiclePhysics {
   roll = 0;
   heave = 0;
   wheelSpin = 0;
+
+  // Previous 120 Hz step state for smooth render interpolation
+  private readonly prevPosition = new THREE.Vector3();
+  private readonly prevQuaternion = new THREE.Quaternion();
+  private prevSuspPitch = 0;
+  private suspPitch = 0;
+  private prevSuspRoll = 0;
+  private suspRoll = 0;
+  private prevHeave = 0;
+  private prevWheelSpin = 0;
+  private prevSteerAngle = 0;
+  private smoothedRoadY = 0;
 
   rpm = IDLE_RPM;
   gear = 1;
@@ -82,11 +118,73 @@ export class VehiclePhysics {
   // Reusable math temporaries
   private readonly fwd = new THREE.Vector3();
   private readonly left = new THREE.Vector3();
-  private roadNormal = new THREE.Vector3(0, 1, 0);
+  private readonly roadNormal = new THREE.Vector3(0, 1, 0);
+  private readonly tmpFwdFlat = new THREE.Vector3();
+  private readonly tmpFwdOnRoad = new THREE.Vector3();
+  private readonly tmpLeftOnRoad = new THREE.Vector3();
+  private readonly tmpBasisMat = new THREE.Matrix4();
+  private readonly telemetryOut: VehicleTelemetry = {
+    speedMs: 0,
+    speedKmh: 0,
+    rpm: IDLE_RPM,
+    redlineRpm: REDLINE_RPM,
+    gear: 1,
+    boostPsi: 0,
+    maxBoostPsi: MAX_BOOST_PSI,
+    steerAngle: 0,
+    wheelSpin: 0,
+    slipAngle: 0,
+    slipIntensity: 0,
+    drifting: false,
+    driftDistanceM: 0,
+    surface: 'wet_tarmac',
+    braking: false,
+    headlightsOn: true,
+    backfireIntensity: 0,
+    s: 0,
+    progress: 0,
+    lateralOffset: 0,
+    yaw: 0,
+    pitch: 0,
+    roll: 0,
+    heave: 0,
+    offroadWarning: false,
+  };
 
   constructor(track: TrackSpline) {
     this.track = track;
     this.resetToStart();
+  }
+
+  private capturePreviousState(): void {
+    this.prevPosition.copy(this.position);
+    this.prevQuaternion.copy(this.quaternion);
+    this.prevSuspPitch = this.suspPitch;
+    this.prevSuspRoll = this.suspRoll;
+    this.prevHeave = this.heave;
+    this.prevWheelSpin = this.wheelSpin;
+    this.prevSteerAngle = this.steerAngle;
+  }
+
+  private syncPreviousState(): void {
+    this.capturePreviousState();
+  }
+
+  private updateRoadAlignedQuaternion(
+    yaw: number,
+    normal: THREE.Vector3,
+    out: THREE.Quaternion
+  ): void {
+    this.tmpFwdFlat.set(Math.sin(yaw), 0, Math.cos(yaw));
+    const dot = this.tmpFwdFlat.dot(normal);
+    this.tmpFwdOnRoad.copy(this.tmpFwdFlat).addScaledVector(normal, -dot);
+    if (this.tmpFwdOnRoad.lengthSq() < 1e-6) {
+      this.tmpFwdOnRoad.copy(this.tmpFwdFlat);
+    }
+    this.tmpFwdOnRoad.normalize();
+    this.tmpLeftOnRoad.crossVectors(normal, this.tmpFwdOnRoad).normalize();
+    this.tmpBasisMat.makeBasis(this.tmpLeftOnRoad, normal, this.tmpFwdOnRoad);
+    out.setFromRotationMatrix(this.tmpBasisMat);
   }
 
   setWeather(weather: WeatherPreset): void {
@@ -97,11 +195,12 @@ export class VehiclePhysics {
   resetToStart(): void {
     const start = this.track.getStartTransform();
     this.position.copy(start.pos);
-    this.position.y += 0.05;
     this.velocity.set(0, 0, 0);
     this.yaw = start.yaw;
     this.yawRate = 0;
-    this.pitch = -Math.asin(Math.max(-0.5, Math.min(0.5, start.sample.slope)));
+    this.suspPitch = 0;
+    this.suspRoll = 0;
+    this.pitch = -Math.asin(Math.max(-0.45, Math.min(0.45, start.sample.slope)));
     this.roll = 0;
     this.heave = 0;
     this.wheelSpin = 0;
@@ -122,15 +221,31 @@ export class VehiclePhysics {
     this.lateralOffset = 0;
     this.offroadWarning = false;
     this.shiftCooldown = 0;
+
+    const q = this.track.queryTrack(
+      this.position.x,
+      this.position.z,
+      this.weather,
+      this.sampleIndex
+    );
+    this.smoothedRoadY = q.roadY + 0.02;
+    this.position.y = this.smoothedRoadY;
+    this.roadNormal.copy(q.up).normalize();
+    this.pitch = -Math.asin(Math.max(-0.45, Math.min(0.45, q.tangent.y)));
+    this.updateRoadAlignedQuaternion(this.yaw, this.roadNormal, this.quaternion);
+    this.syncPreviousState();
   }
 
   resetToRoad(): void {
     const sample = this.track.samples[this.sampleIndex] ?? this.track.getStartTransform().sample;
     this.position.copy(sample.pos);
-    this.position.y += 0.12;
     this.velocity.set(0, 0, 0);
     this.yaw = Math.atan2(sample.tangent.x, sample.tangent.z);
     this.yawRate = 0;
+    this.suspPitch = 0;
+    this.suspRoll = 0;
+    this.roll = 0;
+    this.heave = 0;
     this.steerAngle = 0;
     this.slipAngle = 0;
     this.slipIntensity = 0;
@@ -141,9 +256,23 @@ export class VehiclePhysics {
     this.boostPsi = 0;
     this.lateralOffset = 0;
     this.offroadWarning = false;
+
+    const q = this.track.queryTrack(
+      this.position.x,
+      this.position.z,
+      this.weather,
+      this.sampleIndex
+    );
+    this.smoothedRoadY = q.roadY + 0.02;
+    this.position.y = this.smoothedRoadY;
+    this.roadNormal.copy(q.up).normalize();
+    this.pitch = -Math.asin(Math.max(-0.45, Math.min(0.45, q.tangent.y)));
+    this.updateRoadAlignedQuaternion(this.yaw, this.roadNormal, this.quaternion);
+    this.syncPreviousState();
   }
 
   step(dt: number, input: InputState, allowDriving: boolean): void {
+    this.capturePreviousState();
     this.events.blowOff = 0;
     this.events.upshift = false;
     this.events.wallHit = 0;
@@ -171,16 +300,20 @@ export class VehiclePhysics {
     this.s = q.s;
     this.lateralOffset = q.lateralOffset;
     this.surface = q.surfaceType;
-    this.roadNormal.lerp(q.up, Math.min(1, dt * 14));
+    this.roadNormal.lerp(q.up, dampFactor(16, dt)).normalize();
 
     if (!allowDriving) {
       // Idle revving allowed during countdown!
       const revTarget = IDLE_RPM + input.throttle * 4200;
-      this.rpm += (revTarget - this.rpm) * Math.min(1, dt * 9);
-      this.boostPsi += (input.throttle * 5.5 - this.boostPsi) * Math.min(1, dt * 4);
-      this.position.y = q.roadY + 0.02;
-      this.pitch += (-Math.asin(Math.max(-0.4, Math.min(0.4, q.tangent.y))) - this.pitch) * Math.min(1, dt * 8);
-      this.roll *= 0.9;
+      this.rpm = damp(this.rpm, revTarget, 9, dt);
+      this.boostPsi = damp(this.boostPsi, input.throttle * 5.5, 4, dt);
+      this.smoothedRoadY = damp(this.smoothedRoadY, q.roadY + 0.02, 26, dt);
+      this.position.y = this.smoothedRoadY;
+      this.suspPitch = damp(this.suspPitch, 0, 10, dt);
+      this.suspRoll = damp(this.suspRoll, 0, 12, dt);
+      this.pitch = -Math.asin(Math.max(-0.45, Math.min(0.45, q.tangent.y))) + this.suspPitch;
+      this.roll = this.suspRoll;
+      this.updateRoadAlignedQuaternion(this.yaw, this.roadNormal, this.quaternion);
       this.braking = input.brake > 0.1 || input.handbrake > 0.1;
       return;
     }
@@ -197,7 +330,7 @@ export class VehiclePhysics {
       : 0.56 / (1 + speedMs * 0.036);
     const steerTarget = input.steer * maxSteer;
     const steerRate = Math.abs(steerTarget) > Math.abs(this.steerAngle) ? 8.5 : 11.5;
-    this.steerAngle += (steerTarget - this.steerAngle) * Math.min(1, dt * steerRate);
+    this.steerAngle = damp(this.steerAngle, steerTarget, steerRate, dt);
 
     // Handle Reverse vs Forward throttle logic
     let throttle = input.throttle;
@@ -228,7 +361,7 @@ export class VehiclePhysics {
       IDLE_RPM,
       Math.min(REDLINE_RPM + 150, wheelRpm * Math.abs(ratio) * FINAL_DRIVE + throttle * 650)
     );
-    this.rpm += (targetEngineRpm - this.rpm) * Math.min(1, dt * 15);
+    this.rpm = damp(this.rpm, targetEngineRpm, 15, dt);
 
     // Automatic transmission shifting (crisp rally shifts)
     if (this.gear >= 1 && this.shiftCooldown <= 0) {
@@ -256,7 +389,7 @@ export class VehiclePhysics {
     }
     this.prevThrottle = throttle;
     const spoolSpeed = boostTarget > this.boostPsi ? 3.2 : 8.5;
-    this.boostPsi += (boostTarget - this.boostPsi) * Math.min(1, dt * spoolSpeed);
+    this.boostPsi = damp(this.boostPsi, boostTarget, spoolSpeed, dt);
 
     // Torque output (NM): strong 2JZ mid-to-top-end punch
     const rpmNorm = (this.rpm - IDLE_RPM) / (REDLINE_RPM - IDLE_RPM);
@@ -319,7 +452,7 @@ export class VehiclePhysics {
 
     // Subtle self-aligning countersteer damping so keyboard drifting feels heroic!
     const yawDamp = input.usingGamepad ? 5.8 : 7.2;
-    this.yawRate += (targetYawRate - this.yawRate) * Math.min(1, dt * yawDamp);
+    this.yawRate = damp(this.yawRate, targetYawRate, yawDamp, dt);
     // Slight slip feedback rotates nose naturally into a controllable slide
     this.yaw += this.yawRate * dt;
 
@@ -364,7 +497,16 @@ export class VehiclePhysics {
     this.s = qAfter.s;
     this.lateralOffset = qAfter.lateralOffset;
     this.surface = qAfter.surfaceType;
-    this.position.y = qAfter.roadY + 0.02;
+
+    // Velocity feedforward + exponential residual damping (zero hill sinking/floating!)
+    const targetRoadY = qAfter.roadY + 0.02;
+    const vAlongRoad =
+      this.velocity.x * qAfter.tangent.x + this.velocity.z * qAfter.tangent.z;
+    this.smoothedRoadY += vAlongRoad * qAfter.tangent.y * dt;
+    this.smoothedRoadY = damp(this.smoothedRoadY, targetRoadY, 26, dt);
+    this.position.y = this.smoothedRoadY;
+    this.roadNormal.lerp(qAfter.up, dampFactor(16, dt)).normalize();
+    this.updateRoadAlignedQuaternion(this.yaw, this.roadNormal, this.quaternion);
 
     const maxAllowedLat = qAfter.roadWidth * 0.5 + qAfter.shoulderWidth + 1.1;
     this.offroadWarning = Math.abs(qAfter.lateralOffset) > qAfter.roadWidth * 0.5 + 0.5;
@@ -400,7 +542,7 @@ export class VehiclePhysics {
     const absSlipDeg = Math.abs(slipAngle) * (180 / Math.PI);
     const wheelSlipExtra = input.handbrake > 0.3 && speedMs > 4 ? 0.65 : 0;
     const rawSlip = Math.max(0, Math.min(1, (absSlipDeg - 6) / 28 + wheelSlipExtra));
-    this.slipIntensity += (rawSlip - this.slipIntensity) * Math.min(1, dt * 10);
+    this.slipIntensity = damp(this.slipIntensity, rawSlip, 10, dt);
 
     this.drifting = speedKmh > 26 && (absSlipDeg > 11 || (input.handbrake > 0.3 && absSlipDeg > 6));
     if (this.drifting) {
@@ -417,47 +559,61 @@ export class VehiclePhysics {
     }
 
     // Suspension pitch (squat on boost, dive on braking), roll (lean in turns), road heave
+    // Slope/bank orientation lives in `this.quaternion`, so suspension does not double-count slope.
     const terrainPitch = -Math.asin(Math.max(-0.45, Math.min(0.45, qAfter.tangent.y)));
     const accelPitch = Math.max(-0.075, Math.min(0.065, -aLong * 0.0055));
-    const targetPitch = terrainPitch + accelPitch;
+    this.suspPitch = damp(this.suspPitch, accelPitch, 10, dt);
     const targetRoll = Math.max(-0.095, Math.min(0.095, -aLat * 0.0052));
-    this.pitch += (targetPitch - this.pitch) * Math.min(1, dt * 10);
-    this.roll += (targetRoll - this.roll) * Math.min(1, dt * 10);
+    this.suspRoll = damp(this.suspRoll, targetRoll, 10, dt);
+    this.pitch = terrainPitch + this.suspPitch;
+    this.roll = this.suspRoll;
     const targetHeave =
       this.surface === 'gravel_shoulder' || this.surface === 'offroad'
         ? Math.sin(this.s * 3.8) * 0.032
         : Math.sin(this.s * 0.9) * 0.008;
-    this.heave += (targetHeave - this.heave) * Math.min(1, dt * 16);
+    this.heave = damp(this.heave, targetHeave, 16, dt);
+  }
+
+  getInterpolatedPose(alpha: number, out: InterpolatedPose): InterpolatedPose {
+    const a = alpha < 0 ? 0 : alpha > 1 ? 1 : alpha;
+    out.position.lerpVectors(this.prevPosition, this.position, a);
+    out.quaternion.slerpQuaternions(this.prevQuaternion, this.quaternion, a);
+    out.suspPitch = this.prevSuspPitch + (this.suspPitch - this.prevSuspPitch) * a;
+    out.suspRoll = this.prevSuspRoll + (this.suspRoll - this.prevSuspRoll) * a;
+    out.heave = this.prevHeave + (this.heave - this.prevHeave) * a;
+    out.wheelSpin = this.prevWheelSpin + (this.wheelSpin - this.prevWheelSpin) * a;
+    out.steerAngle = this.prevSteerAngle + (this.steerAngle - this.prevSteerAngle) * a;
+    return out;
   }
 
   getTelemetry(): VehicleTelemetry {
     const speedMs = Math.hypot(this.velocity.x, this.velocity.z);
-    return {
-      speedMs,
-      speedKmh: speedMs * 3.6,
-      rpm: this.rpm,
-      redlineRpm: REDLINE_RPM,
-      gear: this.gear,
-      boostPsi: this.boostPsi,
-      maxBoostPsi: MAX_BOOST_PSI,
-      steerAngle: this.steerAngle,
-      wheelSpin: this.wheelSpin,
-      slipAngle: this.slipAngle,
-      slipIntensity: this.slipIntensity,
-      drifting: this.drifting,
-      driftDistanceM: this.driftDistanceM,
-      surface: this.surface,
-      braking: this.braking,
-      headlightsOn: this.headlightsOn,
-      backfireIntensity: this.backfireIntensity,
-      s: this.s,
-      progress: Math.max(0, Math.min(1, this.s / this.track.totalLength)),
-      lateralOffset: this.lateralOffset,
-      yaw: this.yaw,
-      pitch: this.pitch,
-      roll: this.roll,
-      heave: this.heave,
-      offroadWarning: this.offroadWarning,
-    };
+    const out = this.telemetryOut;
+    out.speedMs = speedMs;
+    out.speedKmh = speedMs * 3.6;
+    out.rpm = this.rpm;
+    out.redlineRpm = REDLINE_RPM;
+    out.gear = this.gear;
+    out.boostPsi = this.boostPsi;
+    out.maxBoostPsi = MAX_BOOST_PSI;
+    out.steerAngle = this.steerAngle;
+    out.wheelSpin = this.wheelSpin;
+    out.slipAngle = this.slipAngle;
+    out.slipIntensity = this.slipIntensity;
+    out.drifting = this.drifting;
+    out.driftDistanceM = this.driftDistanceM;
+    out.surface = this.surface;
+    out.braking = this.braking;
+    out.headlightsOn = this.headlightsOn;
+    out.backfireIntensity = this.backfireIntensity;
+    out.s = this.s;
+    out.progress = Math.max(0, Math.min(1, this.s / this.track.totalLength));
+    out.lateralOffset = this.lateralOffset;
+    out.yaw = this.yaw;
+    out.pitch = this.pitch;
+    out.roll = this.roll;
+    out.heave = this.heave;
+    out.offroadWarning = this.offroadWarning;
+    return out;
   }
 }

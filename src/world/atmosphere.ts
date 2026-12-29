@@ -24,6 +24,8 @@ interface PresetConfig {
   hemiSky: number;
   hemiGround: number;
   hemiIntensity: number;
+  rimColor: number;
+  rimIntensity: number;
   fogColor: number;
   fogDensity: number;
   solarGlowAlpha: number;
@@ -43,6 +45,8 @@ const PRESETS: Record<WeatherPreset, PresetConfig> = {
     hemiSky: 0xbcc8c0,
     hemiGround: 0x354035,
     hemiIntensity: 1.15,
+    rimColor: 0xbdd8ee,
+    rimIntensity: 0.62,
     fogColor: 0xafb9b1,
     fogDensity: 0.0040,
     solarGlowAlpha: 0.0,
@@ -60,6 +64,8 @@ const PRESETS: Record<WeatherPreset, PresetConfig> = {
     hemiSky: 0xc0daf0,
     hemiGround: 0x3c4836,
     hemiIntensity: 1.05,
+    rimColor: 0xd4e8f8,
+    rimIntensity: 0.40,
     fogColor: 0xcde0ee,
     fogDensity: 0.0014,
     solarGlowAlpha: 0.28,
@@ -77,6 +83,8 @@ const PRESETS: Record<WeatherPreset, PresetConfig> = {
     hemiSky: 0xdca988,
     hemiGround: 0x322b2c,
     hemiIntensity: 0.95,
+    rimColor: 0xc2d8ec,
+    rimIntensity: 0.46,
     fogColor: 0xcfa17d,
     fogDensity: 0.0018,
     solarGlowAlpha: 0.32,
@@ -94,6 +102,8 @@ const PRESETS: Record<WeatherPreset, PresetConfig> = {
     hemiSky: 0xc8d4d2,
     hemiGround: 0x4b5654,
     hemiIntensity: 1.25,
+    rimColor: 0xd2e6f5,
+    rimIntensity: 0.52,
     fogColor: 0xc0c9c6,
     fogDensity: 0.0044,
     solarGlowAlpha: 0.0,
@@ -212,6 +222,15 @@ export function createAtmosphere(
   const hemiLight = new THREE.HemisphereLight(0xbcc8c0, 0x354035, 1.15);
   group.add(hemiLight);
 
+  // Soft cool rim light separating car silhouette from dark forest background
+  const rimLight = new THREE.DirectionalLight(
+    PRESETS.monsoon.rimColor,
+    PRESETS.monsoon.rimIntensity
+  );
+  rimLight.castShadow = false;
+  group.add(rimLight);
+  group.add(rimLight.target);
+
   const fog = new THREE.FogExp2(PRESETS.monsoon.fogColor, PRESETS.monsoon.fogDensity);
   const bgColor = new THREE.Color(PRESETS.monsoon.fogColor);
   scene.fog = fog;
@@ -302,6 +321,8 @@ export function createAtmosphere(
     hemiLight.color.setHex(cfg.hemiSky);
     hemiLight.groundColor.setHex(cfg.hemiGround);
     hemiLight.intensity = cfg.hemiIntensity;
+    rimLight.color.setHex(cfg.rimColor);
+    rimLight.intensity = cfg.rimIntensity;
 
     fog.color.setHex(cfg.fogColor);
     fog.density = cfg.fogDensity;
@@ -339,6 +360,25 @@ export function createAtmosphere(
       focusPos.z + currentSunDir.z * 58
     );
     sunLight.target.updateMatrixWorld();
+
+    // Keep cool rim light positioned ahead, above & slightly offset behind the car silhouette
+    let vx = focusPos.x - cameraPos.x;
+    let vz = focusPos.z - cameraPos.z;
+    const vLen = Math.hypot(vx, vz);
+    if (vLen > 0.001) {
+      vx /= vLen;
+      vz /= vLen;
+    } else {
+      vx = 0;
+      vz = 1;
+    }
+    rimLight.target.position.copy(focusPos);
+    rimLight.position.set(
+      focusPos.x + vx * 24 - vz * 14,
+      focusPos.y + 13.5,
+      focusPos.z + vz * 24 + vx * 14
+    );
+    rimLight.target.updateMatrixWorld();
 
     if (activeConfig.precipMode === 'rain') {
       for (let i = 0; i < rainCount; i++) {

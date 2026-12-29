@@ -131,6 +131,7 @@ export function createPostProcessing(
 
   const renderTarget = new THREE.WebGLRenderTarget(width, height, {
     type: THREE.HalfFloatType,
+    samples: 4,
   });
 
   const composer = new EffectComposer(renderer, renderTarget);
@@ -175,7 +176,10 @@ export function createPostProcessing(
     const safeH = Math.max(1, h);
     composer.setPixelRatio(pixelRatio);
     composer.setSize(safeW, safeH);
-    bloomPass.resolution.set(safeW, safeH);
+    bloomPass.resolution.set(
+      Math.max(1, Math.round(safeW * pixelRatio)),
+      Math.max(1, Math.round(safeH * pixelRatio))
+    );
   };
 
   const render = () => {

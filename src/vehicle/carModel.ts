@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import type { VehicleTelemetry } from '../types';
-import { VEHICLE_SPECS } from './physics';
+import { VEHICLE_SPECS, type InterpolatedPose } from './physics';
 
 export interface CarModel {
   root: THREE.Group;
@@ -10,7 +10,7 @@ export interface CarModel {
   exteriorShell: THREE.Group;
   headlightL: THREE.SpotLight;
   headlightR: THREE.SpotLight;
-  update(telemetry: VehicleTelemetry, pos: THREE.Vector3, time: number): void;
+  update(telemetry: VehicleTelemetry, pose: InterpolatedPose, time: number): void;
   setCockpitVisibility(inCockpit: boolean): void;
   setWireframe(enabled: boolean): void;
   dispose(): void;
@@ -122,7 +122,31 @@ function splitLightMeshByZ(
   mesh.material = [frontMat, tailMat];
 }
 
+function applyAnisotropy(mat: THREE.Material, aniso: number): void {
+  if (!(mat instanceof THREE.MeshStandardMaterial)) return;
+  const maps: Array<THREE.Texture | null> = [
+    mat.map,
+    mat.normalMap,
+    mat.roughnessMap,
+    mat.metalnessMap,
+    mat.emissiveMap,
+    mat.aoMap,
+    mat.alphaMap,
+  ];
+  if (mat instanceof THREE.MeshPhysicalMaterial) {
+    maps.push(mat.clearcoatNormalMap, mat.clearcoatRoughnessMap);
+  }
+  for (let i = 0; i < maps.length; i++) {
+    const tex = maps[i];
+    if (tex) {
+      tex.anisotropy = aniso;
+      tex.needsUpdate = true;
+    }
+  }
+}
+
 export async function loadCarModel(
+  maxAnisotropy: number,
   onProgress?: (percent: number) => void
 ): Promise<CarModel> {
   await MeshoptDecoder.ready;
@@ -297,6 +321,10 @@ export async function loadCarModel(
     old.dispose();
   }
 
+  for (const mat of allMaterials) {
+    applyAnisotropy(mat, maxAnisotropy);
+  }
+
   // Create true-center wheel & caliper pivots
   const wheelNodeNames: Array<{ name: string; isFront: boolean; caliperName: string }> = [
     { name: '3DWheel Front L', isFront: true, caliperName: 'Calliper Front L_02' },
@@ -356,6 +384,7 @@ export async function loadCarModel(
 
   // Soft contact shadow grounded right under the tyres
   const shadowTex = createContactShadowTexture();
+  shadowTex.anisotropy = maxAnisotropy;
   const shadowGeo = new THREE.PlaneGeometry(2.55, 5.35);
   const shadowMat = new THREE.MeshBasicMaterial({
     map: shadowTex,
@@ -373,19 +402,19 @@ export async function loadCarModel(
 
   if (onProgress) onProgress(100);
 
-  const update = (telemetry: VehicleTelemetry, pos: THREE.Vector3, _time: number) => {
-    root.position.copy(pos);
-    root.rotation.set(0, telemetry.yaw, 0);
+  const update = (telemetry: VehicleTelemetry, pose: InterpolatedPose, _time: number) => {
+    root.position.copy(pose.position);
+    root.quaternion.copy(pose.quaternion);
 
-    bodyGroup.position.y = telemetry.heave;
-    bodyGroup.rotation.set(telemetry.pitch, 0, telemetry.roll);
+    bodyGroup.position.y = pose.heave;
+    bodyGroup.rotation.set(pose.suspPitch, 0, pose.suspRoll);
 
     // Exact speed / radius wheel spin (0.371 m tyre radius) + front steering
     for (let i = 0; i < wheels.length; i++) {
       const w = wheels[i];
-      w.spinPivot.rotation.x = telemetry.wheelSpin;
+      w.spinPivot.rotation.x = pose.wheelSpin;
       if (w.isFront) {
-        w.steerPivot.rotation.y = telemetry.steerAngle;
+        w.steerPivot.rotation.y = pose.steerAngle;
       }
     }
 

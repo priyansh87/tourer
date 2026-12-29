@@ -1,9 +1,25 @@
 import type { InputState } from '../types';
+import { damp } from '../utils/math';
+
+const EMPTY_PADS: ReadonlyArray<Gamepad | null> = [];
 
 export class InputManager {
   private readonly keys = new Set<string>();
   private readonly pressed = new Set<string>();
   private smoothSteer = 0;
+  private readonly state: InputState = {
+    throttle: 0,
+    brake: 0,
+    steer: 0,
+    handbrake: 0,
+    horn: false,
+    cameraPressed: false,
+    resetPressed: false,
+    headlightsPressed: false,
+    mutePressed: false,
+    pausePressed: false,
+    usingGamepad: false,
+  };
 
   constructor() {
     window.addEventListener('keydown', (e) => {
@@ -44,7 +60,7 @@ export class InputManager {
     const rawKeySteer = leftKey - rightKey;
 
     const rate = rawKeySteer !== 0 ? 7.5 : 10.5;
-    this.smoothSteer += (rawKeySteer - this.smoothSteer) * Math.min(1, dt * rate);
+    this.smoothSteer = damp(this.smoothSteer, rawKeySteer, rate, dt);
     if (Math.abs(this.smoothSteer) < 0.004 && rawKeySteer === 0) this.smoothSteer = 0;
 
     let steer = this.smoothSteer;
@@ -56,9 +72,15 @@ export class InputManager {
     const mutePressed = this.consume('KeyM');
     const pausePressed = this.consume('Escape') || this.consume('KeyP');
 
-    // Optional Gamepad API analog support
-    const pads = navigator.getGamepads ? navigator.getGamepads() : [];
-    const pad = pads.find((p) => p !== null);
+    // Optional Gamepad API analog support (no closure/array allocation)
+    const pads = navigator.getGamepads ? navigator.getGamepads() : EMPTY_PADS;
+    let pad: Gamepad | null = null;
+    for (let i = 0; i < pads.length; i++) {
+      if (pads[i] !== null) {
+        pad = pads[i];
+        break;
+      }
+    }
     if (pad) {
       const stickX = pad.axes[0] ?? 0;
       if (Math.abs(stickX) > 0.09) {
@@ -83,19 +105,19 @@ export class InputManager {
       if (pad.buttons[8]?.pressed) resetPressed = true;
     }
 
-    return {
-      throttle,
-      brake,
-      steer,
-      handbrake,
-      horn,
-      cameraPressed,
-      resetPressed,
-      headlightsPressed,
-      mutePressed,
-      pausePressed,
-      usingGamepad,
-    };
+    const out = this.state;
+    out.throttle = throttle;
+    out.brake = brake;
+    out.steer = steer;
+    out.handbrake = handbrake;
+    out.horn = horn;
+    out.cameraPressed = cameraPressed;
+    out.resetPressed = resetPressed;
+    out.headlightsPressed = headlightsPressed;
+    out.mutePressed = mutePressed;
+    out.pausePressed = pausePressed;
+    out.usingGamepad = usingGamepad;
+    return out;
   }
 
   private consume(code: string): boolean {

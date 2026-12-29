@@ -118,6 +118,11 @@ export function generatePaceNotes(track: TrackSpline): PaceNote[] {
   return notes;
 }
 
+const activePaceNoteOut: { note: PaceNote | null; distanceM: number } = {
+  note: null,
+  distanceM: 0,
+};
+
 export function getActivePaceNote(
   notes: PaceNote[],
   currentS: number,
@@ -127,11 +132,12 @@ export function getActivePaceNote(
   for (let i = 0; i < notes.length; i++) {
     const n = notes[i];
     if (currentS <= n.endS + 8 && n.cornerS - currentS <= lookahead) {
-      return {
-        note: n,
-        distanceM: Math.max(0, Math.round(n.cornerS - currentS)),
-      };
+      activePaceNoteOut.note = n;
+      activePaceNoteOut.distanceM = Math.max(0, Math.round(n.cornerS - currentS));
+      return activePaceNoteOut;
     }
   }
-  return { note: null, distanceM: 0 };
+  activePaceNoteOut.note = null;
+  activePaceNoteOut.distanceM = 0;
+  return activePaceNoteOut;
 }

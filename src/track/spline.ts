@@ -55,6 +55,18 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
   return t * t * (3 - 2 * t);
 }
 
+function catmullRom(p0: number, p1: number, p2: number, p3: number, t: number): number {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (
+    0.5 *
+    (2 * p1 +
+      (-p0 + p2) * t +
+      (2 * p0 - 5 * p1 + 4 * p2 - p3) * t2 +
+      (-p0 + 3 * p1 - 3 * p2 + p3) * t3)
+  );
+}
+
 /**
  * Single source of truth for Manali Tourer's road centerline, banking,
  * surface zones, scenery clearance queries, and physics ground height.
@@ -93,6 +105,7 @@ export class TrackSpline {
   };
 
   private readonly terrainOut: TerrainSampleQuery;
+  private readonly projOut = { idxA: 0, idxB: 0, t: 0, distSq: 0 };
 
   constructor() {
     this.curve = new THREE.CatmullRomCurve3(TRACK_CONTROL_POINTS, false, 'centripetal', 0.5);
@@ -306,7 +319,12 @@ export class TrackSpline {
       }
     }
 
-    return { idxA: chosenA, idxB: chosenB, t: chosenT, distSq: bestDistSq };
+    const out = this.projOut;
+    out.idxA = chosenA;
+    out.idxB = chosenB;
+    out.t = chosenT;
+    out.distSq = bestDistSq;
+    return out;
   }
 
   /**
@@ -462,16 +480,21 @@ export class TrackSpline {
     const t = proj.t;
     const invT = 1 - t;
 
+    const i0 = proj.idxA > 0 ? proj.idxA - 1 : 0;
+    const i3 = proj.idxB < this.samples.length - 1 ? proj.idxB + 1 : this.samples.length - 1;
+    const s0 = this.samples[i0];
+    const s3 = this.samples[i3];
+
     const out = this.queryOut;
     out.roadPoint.set(
       sa.pos.x * invT + sb.pos.x * t,
-      sa.pos.y * invT + sb.pos.y * t,
+      catmullRom(s0.pos.y, sa.pos.y, sb.pos.y, s3.pos.y, t),
       sa.pos.z * invT + sb.pos.z * t
     );
     out.tangent.set(
-      sa.tangent.x * invT + sb.tangent.x * t,
-      sa.tangent.y * invT + sb.tangent.y * t,
-      sa.tangent.z * invT + sb.tangent.z * t
+      catmullRom(s0.tangent.x, sa.tangent.x, sb.tangent.x, s3.tangent.x, t),
+      catmullRom(s0.tangent.y, sa.tangent.y, sb.tangent.y, s3.tangent.y, t),
+      catmullRom(s0.tangent.z, sa.tangent.z, sb.tangent.z, s3.tangent.z, t)
     ).normalize();
     out.left.set(
       sa.left.x * invT + sb.left.x * t,
@@ -480,9 +503,9 @@ export class TrackSpline {
     ).normalize();
     out.right.copy(out.left).negate();
     out.up.set(
-      sa.up.x * invT + sb.up.x * t,
-      sa.up.y * invT + sb.up.y * t,
-      sa.up.z * invT + sb.up.z * t
+      catmullRom(s0.up.x, sa.up.x, sb.up.x, s3.up.x, t),
+      catmullRom(s0.up.y, sa.up.y, sb.up.y, s3.up.y, t),
+      catmullRom(s0.up.z, sa.up.z, sb.up.z, s3.up.z, t)
     ).normalize();
 
     const roadWidth = sa.roadWidth * invT + sb.roadWidth * t;
@@ -503,10 +526,14 @@ export class TrackSpline {
     // Exact banking height matches roadMesh vertices: s.pos + s.left * lat + s.up * yOffset
     const clampedLat = Math.max(-halfShoulder, Math.min(halfShoulder, lateralOffset));
     const asphaltLift = 0.03;
-    const shoulderDrop =
-      distanceAbs > halfRoad
-        ? -Math.min(1, (distanceAbs - halfRoad) / shoulderWidth) * 0.09
-        : (1 - distanceAbs / halfRoad) * 0.025; // subtle center crown matching road ribbon
+    let shoulderDrop: number;
+    if (distanceAbs > halfRoad) {
+      const shT = Math.min(1, (distanceAbs - halfRoad) / shoulderWidth);
+      shoulderDrop = -(shT * shT * (3 - 2 * shT)) * 0.09;
+    } else {
+      const crownT = distanceAbs / halfRoad;
+      shoulderDrop = (1 - crownT * crownT * (3 - 2 * crownT)) * 0.025;
+    }
     const roadY =
       out.roadPoint.y + out.left.y * clampedLat + out.up.y * (asphaltLift + shoulderDrop);
 
