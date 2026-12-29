@@ -395,7 +395,13 @@ export function createAtmosphere(
         const y = cameraPos.y + oy;
         const z = cameraPos.z + oz;
         // Stop rain falling through the gas station canopy roof onto the car
-        if (x >= cMinX && x <= cMaxX && z >= cMinZ && z <= cMaxZ && y <= cRoofY) {
+        if (
+          x >= cMinX &&
+          x <= cMaxX &&
+          z >= cMinZ &&
+          z <= cMaxZ &&
+          y - 0.60 <= cRoofY
+        ) {
           rainPosAttr.setXYZ(i * 2, 0, -999, 0);
           rainPosAttr.setXYZ(i * 2 + 1, 0, -999, 0);
           continue;

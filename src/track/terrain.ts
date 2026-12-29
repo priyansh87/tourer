@@ -51,7 +51,149 @@ export interface TerrainAssets {
   dispose: () => void;
 }
 
-export function buildTerrain(track: TrackSpline): TerrainAssets {
+const TERRAIN_NOISE_GLSL = /* glsl */ `
+  varying vec3 vTerrWorldPos;
+
+  float trHash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+  }
+
+  float trNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(trHash(i + vec2(0.0, 0.0)), trHash(i + vec2(1.0, 0.0)), u.x),
+      mix(trHash(i + vec2(0.0, 1.0)), trHash(i + vec2(1.0, 1.0)), u.x),
+      u.y
+    );
+  }
+
+  float trFbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 3; i++) {
+      v += a * trNoise(p);
+      p *= 2.05;
+      a *= 0.5;
+    }
+    return v;
+  }
+`;
+
+function createTerrainGroundTextures(maxAnisotropy: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const size = 512;
+  let seed = 4321;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = size;
+  albedoCanvas.height = size;
+  const ctx = albedoCanvas.getContext('2d')!;
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const bCtx = bumpCanvas.getContext('2d')!;
+
+  // Bright-neutral base so multiplying with biome vertex colors preserves lush readability
+  ctx.fillStyle = '#b4b8a6';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#808080';
+  bCtx.fillRect(0, 0, size, size);
+
+  // Soft mud/soil & mossy grass clumps wrapped seamlessly
+  const patches = ['#9a8f7b', '#857c6a', '#a8b994', '#c2cfa6'];
+  for (let i = 0; i < 240; i++) {
+    const cx = rand() * size;
+    const cy = rand() * size;
+    const r = 16 + rand() * 44;
+    const col = patches[Math.floor(rand() * patches.length)];
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        const px = cx + ox;
+        const py = cy + oy;
+        if (px + r < 0 || px - r > size || py + r < 0 || py - r > size) continue;
+        ctx.save();
+        ctx.globalAlpha = 0.24 + rand() * 0.20;
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        bCtx.save();
+        bCtx.globalAlpha = 0.14;
+        bCtx.fillStyle = rand() < 0.5 ? '#606060' : '#a4a4a4';
+        bCtx.beginPath();
+        bCtx.arc(px, py, r * 0.85, 0, Math.PI * 2);
+        bCtx.fill();
+        bCtx.restore();
+      }
+    }
+  }
+
+  // Fine short grass-blade strokes in varied orientations
+  const bladeCols = ['#92a47e', '#c8d4ae', '#7c8b68'];
+  for (let i = 0; i < 4200; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const ang = rand() * Math.PI * 2;
+    const len = 3.0 + rand() * 6.5;
+    const dx = Math.cos(ang) * len;
+    const dy = Math.sin(ang) * len;
+    ctx.strokeStyle = bladeCols[Math.floor(rand() * bladeCols.length)];
+    ctx.lineWidth = 1.0 + rand() * 1.1;
+    ctx.globalAlpha = 0.55;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + dx, y + dy);
+    ctx.stroke();
+
+    bCtx.strokeStyle = rand() < 0.5 ? '#9c9c9c' : '#b8b8b8';
+    bCtx.lineWidth = 1.2;
+    bCtx.globalAlpha = 0.35;
+    bCtx.beginPath();
+    bCtx.moveTo(x, y);
+    bCtx.lineTo(x + dx, y + dy);
+    bCtx.stroke();
+  }
+  ctx.globalAlpha = 1.0;
+  bCtx.globalAlpha = 1.0;
+
+  // Tiny dark soil & pebble flecks for close-range ground crispness
+  for (let i = 0; i < 3200; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const s = 1.0 + rand() * 2.2;
+    ctx.fillStyle = rand() < 0.65 ? '#6c6558' : '#8d8372';
+    ctx.fillRect(x, y, s, s);
+    bCtx.fillStyle = rand() < 0.5 ? '#4e4e4e' : '#c4c4c4';
+    bCtx.fillRect(x, y, s, s);
+  }
+
+  const map = new THREE.CanvasTexture(albedoCanvas);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = maxAnisotropy;
+  map.colorSpace = THREE.SRGBColorSpace;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.anisotropy = maxAnisotropy;
+  bumpMap.colorSpace = THREE.NoColorSpace;
+
+  return { map, bumpMap };
+}
+
+export function buildTerrain(track: TrackSpline, maxAnisotropy = 1): TerrainAssets {
   const group = new THREE.Group();
 
   const marginX = 240;
@@ -67,7 +209,9 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
   const rows = Math.floor((maxZ - minZ) / cellSize) + 1;
 
   const heightGrid = new Float32Array(cols * rows);
+  const roadDistGrid = new Float32Array(cols * rows);
   const positions = new Float32Array(cols * rows * 3);
+  const uvs = new Float32Array(cols * rows * 2);
   const colors = new Float32Array(cols * rows * 3);
   const indices: number[] = [];
 
@@ -135,9 +279,12 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
       }
 
       heightGrid[idx] = y;
+      roadDistGrid[idx] = q.dist;
       positions[idx * 3] = x;
       positions[idx * 3 + 1] = y;
       positions[idx * 3 + 2] = z;
+      uvs[idx * 2] = x / 8.0;
+      uvs[idx * 2 + 1] = z / 8.0;
     }
   }
 
@@ -154,15 +301,17 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
 
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.setIndex(indices);
   geo.computeVertexNormals();
 
-  // Biome vertex coloring: granite cliff, mossy pine floor, alpine grass, high scree, Pir Panjal snow
+  // Biome vertex coloring: granite cliff, damp mud/moss floor, alpine grass, high scree, Pir Panjal snow
   const normals = geo.getAttribute('normal') as THREE.BufferAttribute;
   const colRock = new THREE.Color(0x52575c);
-  const colMoss = new THREE.Color(0x2d4228);
-  const colForest = new THREE.Color(0x223820);
-  const colMeadow = new THREE.Color(0x465c36);
+  const colMoss = new THREE.Color(0x475a36);
+  const colForest = new THREE.Color(0x36492d);
+  const colMud = new THREE.Color(0x4a4234);
+  const colMeadow = new THREE.Color(0x4e643a);
   const colScree = new THREE.Color(0x646468);
   const colSnow = new THREE.Color(0xdce6f0);
   const tmpColor = new THREE.Color();
@@ -173,6 +322,7 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
     const z = positions[i * 3 + 2];
     const ny = normals.getY(i);
     const nVal = fbm(x * 0.035 + 1.1, z * 0.035 + 3.7, 2);
+    const mudNoise = fbm(x * 0.065 - 2.4, z * 0.065 + 4.9, 2);
 
     const slopeRock = smoothstep(0.84, 0.56, ny);
     const snowMask =
@@ -182,6 +332,12 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
     const elevT = smoothstep(10, 110, y);
     tmpColor.copy(colForest).lerp(colMoss, nVal * 0.65);
     tmpColor.lerp(colMeadow, elevT * 0.45);
+    // Subtle mud patches woven naturally into roadside cut & low-elevation slopes
+    const nearRoadMask = 1.0 - smoothstep(8.0, 32.0, roadDistGrid[i]);
+    const mudBlend =
+      Math.max(nearRoadMask * 0.45, smoothstep(0.42, 0.72, mudNoise) * 0.34) *
+      (1.0 - elevT * 0.65);
+    tmpColor.lerp(colMud, mudBlend);
     if (y > 95) {
       tmpColor.lerp(colScree, smoothstep(95, 130, y) * 0.55);
     }
@@ -200,12 +356,37 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
 
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 
+  const groundTex = createTerrainGroundTextures(maxAnisotropy);
   const terrainMat = new THREE.MeshStandardMaterial({
+    map: groundTex.map,
+    bumpMap: groundTex.bumpMap,
+    bumpScale: 0.28,
     vertexColors: true,
-    roughness: 0.92,
+    roughness: 0.94,
     metalness: 0.0,
     flatShading: false,
   });
+  terrainMat.customProgramCacheKey = () => 'manali-terrain-ground-v1';
+  terrainMat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', `#include <common>\nvarying vec3 vTerrWorldPos;`)
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>\nvTerrWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\n${TERRAIN_NOISE_GLSL}`)
+      .replace(
+        '#include <map_fragment>',
+        `#ifdef USE_MAP
+          float trTile = smoothstep(0.30, 0.70, trFbm(vTerrWorldPos.xz * 0.08));
+          vec2 trUvB = vMapUv * 0.43 + vec2(3.71, 5.29);
+          vec4 sampledDiffuseColor = mix(texture2D(map, vMapUv), texture2D(map, trUvB), trTile);
+          diffuseColor *= sampledDiffuseColor;
+        #endif`
+      );
+  };
 
   const terrainMesh = new THREE.Mesh(geo, terrainMat);
   terrainMesh.receiveShadow = true;
@@ -309,6 +490,8 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
   const dispose = () => {
     geo.dispose();
     terrainMat.dispose();
+    groundTex.map.dispose();
+    groundTex.bumpMap.dispose();
     riverGeo.dispose();
     riverMat.dispose();
     peakMat.dispose();

@@ -50,36 +50,161 @@ const ROAD_NOISE_GLSL = /* glsl */ `
   }
 `;
 
-function createGravelTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const size = 256;
-  const rand = createSeededRand(9001);
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d')!;
+const SHOULDER_NOISE_GLSL = /* glsl */ `
+  varying vec3 vShWorldPos;
+  varying float vShFade;
 
-  // Warm crushed-stone/gravel base contrasting clearly with both asphalt and green terrain
-  ctx.fillStyle = '#7d7363';
-  ctx.fillRect(0, 0, size, size);
-
-  for (let i = 0; i < 9500; i++) {
-    const x = rand() * size;
-    const y = rand() * size;
-    const pick = rand();
-    if (pick < 0.35) ctx.fillStyle = '#5d5447';
-    else if (pick < 0.72) ctx.fillStyle = '#8b806e';
-    else ctx.fillStyle = '#a89c88';
-    const w = 1.6 + rand() * 3.0;
-    const h = 1.4 + rand() * 2.6;
-    ctx.fillRect(x, y, w, h);
+  float shHash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
   }
 
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.RepeatWrapping;
-  tex.wrapT = THREE.RepeatWrapping;
-  tex.anisotropy = maxAnisotropy;
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
+  float shNoise(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+      mix(shHash(i + vec2(0.0, 0.0)), shHash(i + vec2(1.0, 0.0)), u.x),
+      mix(shHash(i + vec2(0.0, 1.0)), shHash(i + vec2(1.0, 1.0)), u.x),
+      u.y
+    );
+  }
+
+  float shFbm(vec2 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 3; i++) {
+      v += a * shNoise(p);
+      p *= 2.07;
+      a *= 0.5;
+    }
+    return v;
+  }
+`;
+
+function smoothstep01(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+function createMudShoulderTextures(maxAnisotropy: number): {
+  map: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
+} {
+  const size = 512;
+  const rand = createSeededRand(9001);
+
+  const albedoCanvas = document.createElement('canvas');
+  albedoCanvas.width = size;
+  albedoCanvas.height = size;
+  const ctx = albedoCanvas.getContext('2d')!;
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = size;
+  bumpCanvas.height = size;
+  const bCtx = bumpCanvas.getContext('2d')!;
+
+  // Dark damp Himalayan mud base
+  ctx.fillStyle = '#27251e';
+  ctx.fillRect(0, 0, size, size);
+  bCtx.fillStyle = '#6e6e6e';
+  bCtx.fillRect(0, 0, size, size);
+
+  // Soft wet soil / damp moss blotches (wrapped for seamless tiling)
+  const blotchPalette = ['#1f1e18', '#322d24', '#252c1e', '#2b2720'];
+  for (let i = 0; i < 220; i++) {
+    const cx = rand() * size;
+    const cy = rand() * size;
+    const r = 14 + rand() * 38;
+    const col = blotchPalette[Math.floor(rand() * blotchPalette.length)];
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        const px = cx + ox;
+        const py = cy + oy;
+        if (px + r < 0 || px - r > size || py + r < 0 || py - r > size) continue;
+        ctx.save();
+        ctx.globalAlpha = 0.28 + rand() * 0.22;
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(px, py, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        bCtx.save();
+        bCtx.globalAlpha = 0.16;
+        bCtx.fillStyle = rand() < 0.5 ? '#545454' : '#888888';
+        bCtx.beginPath();
+        bCtx.arc(px, py, r * 0.85, 0, Math.PI * 2);
+        bCtx.fill();
+        bCtx.restore();
+      }
+    }
+  }
+
+  // Fine mud grit speckles
+  for (let i = 0; i < 8000; i++) {
+    const x = rand() * size;
+    const y = rand() * size;
+    const w = 1.2 + rand() * 2.4;
+    const h = 1.2 + rand() * 2.2;
+    const p = rand();
+    ctx.fillStyle = p < 0.45 ? '#1c1a15' : p < 0.82 ? '#343026' : '#3d392e';
+    ctx.fillRect(x, y, w, h);
+    bCtx.fillStyle = p < 0.5 ? '#565656' : '#949494';
+    bCtx.fillRect(x, y, w, h);
+  }
+
+  // Scattered small natural dark-grey/brown stones with subtle dark rim
+  const stonePalette = ['#4a4741', '#3b3933', '#5d574c', '#2d2a25'];
+  for (let i = 0; i < 620; i++) {
+    const cx = rand() * size;
+    const cy = rand() * size;
+    const rx = 1.4 + rand() * 3.1;
+    const ry = 1.2 + rand() * 2.6;
+    const rot = rand() * Math.PI * 2;
+    const col = stonePalette[Math.floor(rand() * stonePalette.length)];
+    for (const ox of [-size, 0, size]) {
+      for (const oy of [-size, 0, size]) {
+        const px = cx + ox;
+        const py = cy + oy;
+        if (px + 8 < 0 || px - 8 > size || py + 8 < 0 || py - 8 > size) continue;
+        ctx.save();
+        ctx.translate(px, py);
+        ctx.rotate(rot);
+        ctx.fillStyle = 'rgba(12, 11, 9, 0.55)';
+        ctx.beginPath();
+        ctx.ellipse(0.6, 0.6, rx + 0.5, ry + 0.5, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        bCtx.save();
+        bCtx.translate(px, py);
+        bCtx.rotate(rot);
+        bCtx.fillStyle = '#cfcfcf';
+        bCtx.beginPath();
+        bCtx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+        bCtx.fill();
+        bCtx.restore();
+      }
+    }
+  }
+
+  const map = new THREE.CanvasTexture(albedoCanvas);
+  map.wrapS = THREE.RepeatWrapping;
+  map.wrapT = THREE.RepeatWrapping;
+  map.anisotropy = maxAnisotropy;
+  map.colorSpace = THREE.SRGBColorSpace;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.wrapS = THREE.RepeatWrapping;
+  bumpMap.wrapT = THREE.RepeatWrapping;
+  bumpMap.anisotropy = maxAnisotropy;
+  bumpMap.colorSpace = THREE.NoColorSpace;
+
+  return { map, bumpMap };
 }
 
 function createGuardRailTexture(maxAnisotropy: number): THREE.CanvasTexture {
@@ -124,9 +249,10 @@ function buildShoulderRibbon(
 ): THREE.BufferGeometry {
   const samples = track.samples;
   const n = samples.length;
-  const cols = 3;
+  const cols = 4;
   const positions = new Float32Array(n * cols * 3);
   const uvs = new Float32Array(n * cols * 2);
+  const fades = new Float32Array(n * cols);
   const colors = new Float32Array(n * cols * 3);
   const indices: number[] = [];
   const tmpPos = new THREE.Vector3();
@@ -135,19 +261,24 @@ function buildShoulderRibbon(
     const s = samples[i];
     const halfRoad = s.roadWidth * 0.5;
     const outerFlat = halfRoad + s.shoulderWidth;
-    const outerSkirt = outerFlat + 1.1;
-    const vCoord = s.s / 6.0;
+    const outerSkirt = outerFlat + 1.65;
+    const vCoord = s.s / 3.0;
+    // Suppress right shoulder across gas station apron opening (no mud strip across exit)
+    const stationMask = side === -1 ? smoothstep01(10.5, 14.5, s.s) : 1.0;
 
     // Cross-section MUST run left (+left) -> right (-left) so CCW winding faces +up
     const lats =
       side === 1
-        ? [outerSkirt, outerFlat, halfRoad - 0.08]
-        : [-(halfRoad - 0.08), -outerFlat, -outerSkirt];
+        ? [outerSkirt, outerFlat, halfRoad + 0.08, halfRoad - 0.24]
+        : [-(halfRoad - 0.24), -(halfRoad + 0.08), -outerFlat, -outerSkirt];
     const yOffsets =
       side === 1
-        ? [-0.55, -0.06, 0.025]
-        : [0.025, -0.06, -0.55];
-    const uCoords = [0.0, 0.65, 1.0];
+        ? [-0.34, -0.07, 0.020, 0.032]
+        : [0.032, 0.020, -0.07, -0.34];
+    const colFades =
+      side === 1
+        ? [0.0, 0.82, 0.96, 0.0]
+        : [0.0, 0.96, 0.82, 0.0];
 
     for (let c = 0; c < cols; c++) {
       const idx = i * cols + c;
@@ -160,8 +291,9 @@ function buildShoulderRibbon(
       positions[idx * 3 + 1] = tmpPos.y;
       positions[idx * 3 + 2] = tmpPos.z;
 
-      uvs[idx * 2] = uCoords[c];
+      uvs[idx * 2] = lats[c] / 3.0;
       uvs[idx * 2 + 1] = vCoord;
+      fades[idx] = colFades[c] * stationMask;
 
       // Snow dusting on high-altitude alpine shoulders
       const sf = s.snowFactor * 0.78;
@@ -186,6 +318,7 @@ function buildShoulderRibbon(
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setAttribute('aShoulderFade', new THREE.BufferAttribute(fades, 1));
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.setIndex(indices);
   geo.computeVertexNormals();
@@ -207,7 +340,7 @@ export function buildRoadMesh(track: TrackSpline, maxAnisotropy: number): RoadAs
   const map = loadRoadMap('asphalt_diff_2k.webp', true);
   const normalMap = loadRoadMap('asphalt_nor_gl_2k.webp', false);
   const roughnessMap = loadRoadMap('asphalt_rough_2k.webp', false);
-  const gravelMap = createGravelTexture(maxAnisotropy);
+  const mudShoulder = createMudShoulderTextures(maxAnisotropy);
   const railTex = createGuardRailTexture(maxAnisotropy);
 
   const samples = track.samples;
@@ -435,16 +568,44 @@ export function buildRoadMesh(track: TrackSpline, maxAnisotropy: number): RoadAs
   roadMesh.name = 'manali-road';
   group.add(roadMesh);
 
-  // 2. Gravel Shoulders (left & right ribbons tucked down into cut terrain)
+  // 2. Dark mud + small stones shoulders blended softly into asphalt and ground
   const shoulderGeoL = buildShoulderRibbon(track, 1);
   const shoulderGeoR = buildShoulderRibbon(track, -1);
   const shoulderMaterial = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    map: gravelMap,
+    map: mudShoulder.map,
+    bumpMap: mudShoulder.bumpMap,
+    bumpScale: 0.045,
     vertexColors: true,
-    roughness: 0.94,
+    roughness: 0.93,
     metalness: 0.0,
+    transparent: true,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -1,
+    polygonOffsetUnits: -1,
   });
+  shoulderMaterial.customProgramCacheKey = () => 'manali-mud-shoulder-v1';
+  shoulderMaterial.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>\nattribute float aShoulderFade;\nvarying vec3 vShWorldPos;\nvarying float vShFade;`
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>\nvShWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvShFade = aShoulderFade;`
+      );
+
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', `#include <common>\n${SHOULDER_NOISE_GLSL}`)
+      .replace(
+        '#include <map_fragment>',
+        `#include <map_fragment>
+        float shN = shFbm(vShWorldPos.xz * 0.75);
+        diffuseColor.a *= clamp(smoothstep(0.05, 0.85, vShFade + (shN - 0.5) * 0.36), 0.0, 1.0);`
+      );
+  };
   const shoulderL = new THREE.Mesh(shoulderGeoL, shoulderMaterial);
   shoulderL.receiveShadow = true;
   shoulderL.name = 'manali-shoulder-left';
@@ -589,7 +750,8 @@ export function buildRoadMesh(track: TrackSpline, maxAnisotropy: number): RoadAs
     map.dispose();
     normalMap.dispose();
     roughnessMap.dispose();
-    gravelMap.dispose();
+    mudShoulder.map.dispose();
+    mudShoulder.bumpMap.dispose();
     railTex.dispose();
 
     if (railInst) railInst.dispose();

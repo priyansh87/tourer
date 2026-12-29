@@ -38,6 +38,143 @@ function applyAnisotropy(mat: THREE.Material, aniso: number): void {
   }
 }
 
+function createGrassCardTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, size, size);
+
+  let seed = 8241;
+  const rand = () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+
+  const bladeCount = 14;
+  for (let i = 0; i < bladeCount; i++) {
+    const t = i / (bladeCount - 1);
+    const baseX = size * (0.20 + t * 0.60) + (rand() - 0.5) * 8;
+    const baseY = size;
+    const height = size * (0.50 + rand() * 0.44);
+    const lean = ((t - 0.5) * 44 + (rand() - 0.5) * 26);
+    const halfW = 3.2 + rand() * 2.6;
+
+    const tipX = Math.max(6, Math.min(size - 6, baseX + lean));
+    const tipY = Math.max(4, baseY - height);
+    const ctrlX = baseX + lean * 0.38;
+    const ctrlY = baseY - height * 0.58;
+
+    const g = ctx.createLinearGradient(baseX, baseY, tipX, tipY);
+    const palette = i % 3;
+    if (palette === 0) {
+      g.addColorStop(0.0, '#1f2b16');
+      g.addColorStop(0.45, '#3b4e29');
+      g.addColorStop(1.0, '#5a6e3b');
+    } else if (palette === 1) {
+      g.addColorStop(0.0, '#233019');
+      g.addColorStop(0.5, '#4f6534');
+      g.addColorStop(1.0, '#6a7e45');
+    } else {
+      g.addColorStop(0.0, '#1b2414');
+      g.addColorStop(0.5, '#2d3d20');
+      g.addColorStop(1.0, '#46582e');
+    }
+
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(baseX - halfW, baseY);
+    ctx.quadraticCurveTo(ctrlX - halfW * 0.45, ctrlY, tipX, tipY);
+    ctx.quadraticCurveTo(ctrlX + halfW * 0.45, ctrlY, baseX + halfW, baseY);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = maxAnisotropy;
+  return tex;
+}
+
+function createCrossedGrassCardGeometry(): THREE.BufferGeometry {
+  const hw = 0.14;
+  const h = 0.24;
+  // Two intersecting vertical quads at 90 degrees with upward-biased normals
+  const positions = new Float32Array([
+    -hw, 0, 0,  hw, 0, 0,  hw, h, 0,  -hw, h, 0,
+     0, 0, -hw,  0, 0, hw,  0, h, hw,   0, h, -hw,
+  ]);
+  const normals = new Float32Array([
+    0, 1, 0,  0, 1, 0,  0, 1, 0,  0, 1, 0,
+    0, 1, 0,  0, 1, 0,  0, 1, 0,  0, 1, 0,
+  ]);
+  const uvs = new Float32Array([
+    0, 0,  1, 0,  1, 1,  0, 1,
+    0, 0,  1, 0,  1, 1,  0, 1,
+  ]);
+  const indices = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7];
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(indices);
+  return geo;
+}
+
+const stripV0 = new THREE.Vector3();
+const stripV1 = new THREE.Vector3();
+const stripV2 = new THREE.Vector3();
+
+/**
+ * Removes collapsed/hanging canopy triangles below `minLocalY` (in station-local space)
+ * while preserving the intact horizontal canopy ceiling, fascia, and lights above it.
+ */
+function stripHangingCanopyTriangles(mesh: THREE.Mesh, minLocalY: number): void {
+  const geo = mesh.geometry;
+  const pos = geo.getAttribute('position');
+  if (!pos) return;
+  const mat = mesh.matrixWorld;
+
+  if (geo.index) {
+    const idx = geo.index;
+    const kept: number[] = [];
+    for (let i = 0; i < idx.count; i += 3) {
+      const a = idx.getX(i);
+      const b = idx.getX(i + 1);
+      const c = idx.getX(i + 2);
+      stripV0.fromBufferAttribute(pos, a).applyMatrix4(mat);
+      stripV1.fromBufferAttribute(pos, b).applyMatrix4(mat);
+      stripV2.fromBufferAttribute(pos, c).applyMatrix4(mat);
+      if (stripV0.y >= minLocalY && stripV1.y >= minLocalY && stripV2.y >= minLocalY) {
+        kept.push(a, b, c);
+      }
+    }
+    if (kept.length !== idx.count) {
+      const arr =
+        pos.count > 65535 ? new Uint32Array(kept) : new Uint16Array(kept);
+      geo.setIndex(new THREE.BufferAttribute(arr, 1));
+    }
+    return;
+  }
+
+  const keptTris: number[] = [];
+  for (let i = 0; i < pos.count; i += 3) {
+    stripV0.fromBufferAttribute(pos, i).applyMatrix4(mat);
+    stripV1.fromBufferAttribute(pos, i + 1).applyMatrix4(mat);
+    stripV2.fromBufferAttribute(pos, i + 2).applyMatrix4(mat);
+    if (stripV0.y >= minLocalY && stripV1.y >= minLocalY && stripV2.y >= minLocalY) {
+      keptTris.push(i, i + 1, i + 2);
+    }
+  }
+  if (keptTris.length !== pos.count) {
+    const arr =
+      pos.count > 65535 ? new Uint32Array(keptTris) : new Uint16Array(keptTris);
+    geo.setIndex(new THREE.BufferAttribute(arr, 1));
+  }
+}
+
 function createContactShadowTexture(maxAnisotropy: number): THREE.CanvasTexture {
   const size = 128;
   const canvas = document.createElement('canvas');
@@ -607,66 +744,6 @@ export async function loadGasStation(
   forecourtGround.name = 'station-forecourt-pbr';
   group.add(forecourtGround);
 
-  // 1a. Two flush mossy concrete patches using moss-slab PBR textures (zero z-fighting)
-  const mossAlbedo = loadGroundMap('forecourt-albedo.webp', true);
-  const mossNormal = loadGroundMap('forecourt-normal.webp', false);
-  const mossRoughness = loadGroundMap('forecourt-roughness.webp', false);
-  const mossMaskCanvas = document.createElement('canvas');
-  mossMaskCanvas.width = 256;
-  mossMaskCanvas.height = 256;
-  const mmCtx = mossMaskCanvas.getContext('2d')!;
-  let mmSeed = 4421;
-  const mmRand = () => {
-    mmSeed = (mmSeed * 16807) % 2147483647;
-    return (mmSeed - 1) / 2147483646;
-  };
-  mmCtx.clearRect(0, 0, 256, 256);
-  for (let i = 0; i < 7; i++) {
-    const cx = 128 + (mmRand() - 0.5) * 44;
-    const cy = 128 + (mmRand() - 0.5) * 44;
-    const r = 68 + mmRand() * 34;
-    const g = mmCtx.createRadialGradient(cx, cy, r * 0.2, cx, cy, r);
-    g.addColorStop(0.0, 'rgba(255,255,255,0.92)');
-    g.addColorStop(0.58, 'rgba(255,255,255,0.68)');
-    g.addColorStop(1.0, 'rgba(255,255,255,0)');
-    mmCtx.fillStyle = g;
-    mmCtx.beginPath();
-    mmCtx.arc(cx, cy, r, 0, Math.PI * 2);
-    mmCtx.fill();
-  }
-  const mossAlphaTex = trackTex(new THREE.CanvasTexture(mossMaskCanvas));
-  const mossPatchMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      map: mossAlbedo,
-      normalMap: mossNormal,
-      roughnessMap: mossRoughness,
-      alphaMap: mossAlphaTex,
-      roughness: 0.85,
-      metalness: 0.0,
-      envMapIntensity: 0.65,
-      transparent: true,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
-    })
-  );
-  const patch1Geo = trackGeo(new THREE.PlaneGeometry(3.8, 3.2));
-  patch1Geo.rotateX(-Math.PI / 2);
-  const mossPatch1 = new THREE.Mesh(patch1Geo, mossPatchMat);
-  mossPatch1.position.set(-16.6, 0.044, -7.8);
-  mossPatch1.rotation.y = 0.24;
-  mossPatch1.receiveShadow = true;
-  group.add(mossPatch1);
-
-  const patch2Geo = trackGeo(new THREE.PlaneGeometry(3.4, 2.8));
-  patch2Geo.rotateX(-Math.PI / 2);
-  const mossPatch2 = new THREE.Mesh(patch2Geo, mossPatchMat);
-  mossPatch2.position.set(-12.4, 0.044, -15.4);
-  mossPatch2.rotation.y = -0.52;
-  mossPatch2.receiveShadow = true;
-  group.add(mossPatch2);
-
   // 1b. Surface decals (oil stains near pumps, branching cracks, tyre marks, faded bay lines)
   const decalTex = trackTex(createForecourtDecalTexture(maxAnisotropy));
   const decalGeo = trackGeo(new THREE.PlaneGeometry(19.5, 33.0));
@@ -766,56 +843,19 @@ export async function loadGasStation(
   if (gravelInst.instanceColor) gravelInst.instanceColor.needsUpdate = true;
   group.add(gravelInst);
 
-  // Fallen leaves along drip line, kerb & edges
-  const leafCount = 160;
-  const leafGeo = trackGeo(new THREE.PlaneGeometry(0.16, 0.09));
-  leafGeo.rotateX(-Math.PI / 2);
-  const leafMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.78,
-      metalness: 0.0,
-      side: THREE.DoubleSide,
-    })
-  );
-  const leafInst = new THREE.InstancedMesh(leafGeo, leafMat, leafCount);
-  leafInst.name = 'station-leaves';
-  for (let i = 0; i < leafCount; i++) {
-    let lx = -24.8 + pRand() * 19.0;
-    let lz = -22.2 + pRand() * 32.0;
-    if (i < 90) {
-      // Cluster along kerb & canopy drip line
-      if (i % 2 === 0) {
-        lx = -7.2 + (pRand() - 0.5) * 1.4;
-      } else {
-        const edge = i % 4;
-        lx = edge === 0 ? -9.1 : -15.2;
-        lz = -13.3 + pRand() * 12.6;
-        lx += (pRand() - 0.5) * 1.2;
-      }
-    }
-    const sc = 0.7 + pRand() * 0.9;
-    dummy.position.set(lx, 0.049, lz);
-    dummy.rotation.set(0, pRand() * Math.PI * 2, 0);
-    dummy.scale.set(sc, 1, sc);
-    dummy.updateMatrix();
-    leafInst.setMatrixAt(i, dummy.matrix);
-    const pick = pRand();
-    if (pick < 0.4) col.setHex(0x6e4b28);
-    else if (pick < 0.75) col.setHex(0x8a6c2e);
-    else col.setHex(0x4f5829);
-    leafInst.setColorAt(i, col);
-  }
-  leafInst.instanceMatrix.needsUpdate = true;
-  if (leafInst.instanceColor) leafInst.instanceColor.needsUpdate = true;
-  group.add(leafInst);
-
-  // Small grass tufts sprouting in cracks, kerb edge & outer mud perimeter (avoiding main car lane)
-  const grassCount = 150;
-  const grassGeo = trackGeo(new THREE.ConeGeometry(0.14, 0.28, 4));
-  grassGeo.translate(0, 0.14, 0);
+  // Alpha-tested crossed grass cards sprouting strictly in cracks, kerb edge & outer mud perimeter
+  const grassCount = 130;
+  const grassTex = trackTex(createGrassCardTexture(maxAnisotropy));
+  const grassGeo = trackGeo(createCrossedGrassCardGeometry());
   const grassMat = trackMat(
-    new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.0, flatShading: true })
+    new THREE.MeshStandardMaterial({
+      map: grassTex,
+      color: 0xffffff,
+      alphaTest: 0.45,
+      side: THREE.DoubleSide,
+      roughness: 0.90,
+      metalness: 0.0,
+    })
   );
   const grassInst = new THREE.InstancedMesh(grassGeo, grassMat, grassCount);
   grassInst.name = 'station-grass-tufts';
@@ -826,36 +866,40 @@ export async function loadGasStation(
   for (let i = 0; i < grassCount; i++) {
     let tx = -25.4;
     let tz = -22.5;
-    if (i < 48) {
+    if (i < 42) {
       const basePt = crackTufts[i % crackTufts.length];
-      tx = basePt[0] + (pRand() - 0.5) * 1.4;
-      tz = basePt[1] + (pRand() - 0.5) * 1.4;
-    } else if (i < 98) {
-      tx = -6.95 + (pRand() - 0.5) * 0.7;
+      tx = basePt[0] + (pRand() - 0.5) * 0.84;
+      tz = basePt[1] + (pRand() - 0.5) * 0.84;
+    } else if (i < 84) {
+      tx = -6.95 + (pRand() - 0.5) * 0.45;
       tz = -23.0 + pRand() * 21.0;
     } else {
       const side = i % 3;
       if (side === 0) {
-        tx = -25.0 + (pRand() - 0.5) * 2.4;
+        tx = -25.0 + (pRand() - 0.5) * 1.8;
         tz = -22.5 + pRand() * 32.0;
       } else if (side === 1) {
         tx = -24.5 + pRand() * 17.5;
-        tz = -22.4 + (pRand() - 0.5) * 2.4;
+        tz = -22.4 + (pRand() - 0.5) * 1.8;
       } else {
         tx = -24.5 + pRand() * 16.5;
-        tz = 9.9 + (pRand() - 0.5) * 2.2;
+        tz = 9.9 + (pRand() - 0.5) * 1.8;
       }
     }
     if (inMainLane(tx, tz)) {
-      tx = -24.8 + (pRand() - 0.5) * 1.5;
+      tx = -24.8 + (pRand() - 0.5) * 1.2;
     }
-    const sc = 0.65 + pRand() * 1.1;
-    dummy.position.set(tx, 0.036, tz);
-    dummy.rotation.set((pRand() - 0.5) * 0.25, pRand() * Math.PI * 2, (pRand() - 0.5) * 0.25);
-    dummy.scale.set(sc * 0.9, sc * (0.7 + pRand() * 0.6), sc * 0.9);
+    const sc = 0.72 + pRand() * 0.82;
+    dummy.position.set(tx, 0.042, tz);
+    dummy.rotation.set((pRand() - 0.5) * 0.16, pRand() * Math.PI * 2, (pRand() - 0.5) * 0.16);
+    dummy.scale.set(sc, sc * (0.78 + pRand() * 0.55), sc);
     dummy.updateMatrix();
     grassInst.setMatrixAt(i, dummy.matrix);
-    col.setHSL(0.24 + (pRand() - 0.5) * 0.06, 0.34 + pRand() * 0.14, 0.16 + pRand() * 0.10);
+    col.setRGB(
+      0.86 + pRand() * 0.22,
+      0.88 + pRand() * 0.22,
+      0.82 + pRand() * 0.18
+    );
     grassInst.setColorAt(i, col);
   }
   grassInst.instanceMatrix.needsUpdate = true;
@@ -874,21 +918,38 @@ export async function loadGasStation(
   group.add(stationRoot);
 
   const model = gltf.scene;
+  model.updateMatrixWorld(true);
   const glbGeos = new Set<THREE.BufferGeometry>();
   const glbMats = new Set<THREE.Material>();
   const glbTexs = new Set<THREE.Texture>();
 
   model.traverse((obj) => {
-    // Hide the built-in glossy Forecourt_Slabs_19 so our scanned PBR concrete ground is the sole floor mesh
+    // Hide the built-in glossy Forecourt_Slabs_19 so our dark rough asphalt ground is the sole floor mesh
     let cur: THREE.Object3D | null = obj;
+    let canopyGroup: string | null = null;
     while (cur) {
       if (cur.name === 'Forecourt_Slabs_19') {
         obj.visible = false;
         return;
       }
+      if (
+        cur.name === 'Canopy_Soffit_11' ||
+        cur.name === 'Canopy_Fascia_9' ||
+        cur.name === 'Canopy_Details_7'
+      ) {
+        canopyGroup = cur.name;
+      }
       cur = cur.parent;
     }
     if (!(obj instanceof THREE.Mesh)) return;
+    // Strip collapsed/hanging canopy beam & dangling conduit triangles blocking the chase camera at spawn
+    if (
+      canopyGroup === 'Canopy_Soffit_11' ||
+      canopyGroup === 'Canopy_Fascia_9' ||
+      (canopyGroup === 'Canopy_Details_7' && obj.name !== 'Object_28')
+    ) {
+      stripHangingCanopyTriangles(obj, 4.22);
+    }
     obj.castShadow = true;
     obj.receiveShadow = true;
     // Prevent quantized Meshopt bounding-sphere culling when close under the canopy
@@ -998,16 +1059,16 @@ export async function loadGasStation(
     trackGeo(new THREE.BoxGeometry(2.6, 0.08, 0.22)),
     tubeHousingMat
   );
-  tubeHousing.position.set(-3.2, 3.60, 2.25);
+  tubeHousing.position.set(-3.2, 4.31, 2.25);
   stationRoot.add(tubeHousing);
 
   const tubeBar = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.036, 0.036, 2.4, 8)), tubeMat);
   tubeBar.rotation.z = Math.PI / 2;
-  tubeBar.position.set(-3.2, 3.53, 2.25);
+  tubeBar.position.set(-3.2, 4.24, 2.25);
   stationRoot.add(tubeBar);
 
   const tubeLight = new THREE.PointLight(0xd4ecff, 11.0, 20, 1.7);
-  tubeLight.position.set(-3.2, 3.35, 2.25);
+  tubeLight.position.set(-3.2, 4.02, 2.25);
   tubeLight.castShadow = false;
   stationRoot.add(tubeLight);
 
@@ -1029,17 +1090,17 @@ export async function loadGasStation(
   streetLampLight.castShadow = false;
   stationRoot.add(streetLampLight);
 
-  // 6. Animated rain dripping along all 4 canopy eaves + drip-line splash rings (zero allocations)
+  // 6. Animated rain dripping strictly along all 4 outer canopy eaves (zero allocations)
   const dripCount = 220;
   const dripPositions = new Float32Array(dripCount * 6);
   const dripOrigins = new Float32Array(dripCount * 3); // x, z, phase
   const dripSpeeds = new Float32Array(dripCount);
 
-  const minLx = -9.96;
-  const maxLx = 3.56;
-  const minLz = -1.66;
-  const maxLz = 4.86;
-  const eaveY = 3.70;
+  const minLx = -10.02;
+  const maxLx = 3.60;
+  const minLz = -1.72;
+  const maxLz = 4.96;
+  const eaveY = 4.02;
   let dripSeed = 31415;
   const nextD = () => {
     dripSeed = (dripSeed * 16807) % 2147483647;
@@ -1083,24 +1144,6 @@ export async function loadGasStation(
   dripLines.frustumCulled = false;
   stationRoot.add(dripLines);
 
-  // Small animated splash rings where canopy eaves hit the wet concrete drip line
-  const splashRingCount = 24;
-  const splashRingGeo = trackGeo(new THREE.RingGeometry(0.06, 0.11, 14));
-  splashRingGeo.rotateX(-Math.PI / 2);
-  const splashRingMat = trackMat(
-    new THREE.MeshBasicMaterial({
-      color: 0xd0e2e8,
-      transparent: true,
-      opacity: 0.30,
-      depthWrite: false,
-      polygonOffset: true,
-      polygonOffsetFactor: -4,
-    })
-  );
-  const splashRings = new THREE.InstancedMesh(splashRingGeo, splashRingMat, splashRingCount);
-  splashRings.frustumCulled = false;
-  stationRoot.add(splashRings);
-
   let loaded = true;
   let flickerIntensity = 1.0;
   let streetLampBase = 22.0;
@@ -1108,7 +1151,6 @@ export async function loadGasStation(
   const setWeather = (weather: WeatherPreset) => {
     if (!loaded) return;
     dripLines.visible = weather === 'monsoon';
-    splashRings.visible = weather === 'monsoon';
     if (weather === 'monsoon') {
       fcUniforms.uWetness.value = 1.0;
       flickerIntensity = 1.0;
@@ -1146,7 +1188,7 @@ export async function loadGasStation(
     // Gentle warm street lamp hum
     streetLampLight.intensity = streetLampBase * (0.96 + Math.sin(time * 4.2) * 0.04);
 
-    // Rain drips streaming down from canopy eaves + splash rings along drip line
+    // Rain drips streaming down strictly from outer canopy eaves
     if (dripLines.visible) {
       for (let i = 0; i < dripCount; i++) {
         const x = dripOrigins[i * 3];
@@ -1159,21 +1201,6 @@ export async function loadGasStation(
         dripAttr.setXYZ(i * 2 + 1, x, Math.max(0.05, yTop - streakLen), z);
       }
       dripAttr.needsUpdate = true;
-
-      for (let i = 0; i < splashRingCount; i++) {
-        const srcIdx = i * 9;
-        const x = dripOrigins[srcIdx * 3];
-        const z = dripOrigins[srcIdx * 3 + 1];
-        const phase = dripOrigins[srcIdx * 3 + 2];
-        const rc = (time * 1.45 + phase) % 1;
-        const sc = 0.4 + rc * 2.2;
-        dummy.position.set(x, 0.056, z);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(sc, 1, sc);
-        dummy.updateMatrix();
-        splashRings.setMatrixAt(i, dummy.matrix);
-      }
-      splashRings.instanceMatrix.needsUpdate = true;
     }
   };
 
@@ -1184,9 +1211,7 @@ export async function loadGasStation(
       group.parent.remove(group);
     }
     gravelInst.dispose();
-    leafInst.dispose();
     grassInst.dispose();
-    splashRings.dispose();
     for (const g of glbGeos) g.dispose();
     for (const m of glbMats) m.dispose();
     for (const t of glbTexs) t.dispose();

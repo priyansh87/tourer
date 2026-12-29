@@ -74,7 +74,7 @@ function main(): void {
   const road = buildRoadMesh(track, maxAnisotropy);
   scene.add(road.group);
 
-  const terrain = buildTerrain(track);
+  const terrain = buildTerrain(track, maxAnisotropy);
   scene.add(terrain.group);
 
   const vegetation = buildVegetation(track, terrain);

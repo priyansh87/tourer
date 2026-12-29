@@ -92,11 +92,11 @@ export const GAS_STATION_CLEAR_ZONE = {
 
 // Canopy roof footprint in world space (stops rain under roof & guides edge drips/dry concrete)
 export const GAS_STATION_CANOPY_BOUNDS = {
-  minX: -15.25,
-  maxX: -9.05,
-  minZ: -13.35,
-  maxZ: -0.75,
-  roofY: 3.55,
+  minX: -15.45,
+  maxX: -8.75,
+  minZ: -13.55,
+  maxZ: -0.60,
+  roofY: 4.85,
 } as const;
 
 export function isInStationForecourt(x: number, z: number): boolean {
