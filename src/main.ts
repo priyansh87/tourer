@@ -10,6 +10,8 @@ import { buildVegetation } from './world/vegetation';
 import { buildWorldProps } from './world/props';
 import { createInterpolatedPose, VehiclePhysics } from './vehicle/physics';
 import { loadCarModel, type CarModel } from './vehicle/carModel';
+import { loadGasStation, type GasStationAssets } from './world/gasStation';
+import { GAS_STATION_UNLOAD_S, STAGE_START_LINE_S } from './world/gasStationConfig';
 import { buildCockpit } from './vehicle/cockpit';
 import { buildVehicleEffects } from './vehicle/effects';
 import { CameraRig, type OrbitView } from './camera/cameraRig';
@@ -85,6 +87,8 @@ function main(): void {
   const physics = new VehiclePhysics(track);
   const renderPose = createInterpolatedPose();
   let car: CarModel | null = null;
+  let gasStation: GasStationAssets | null = null;
+  let stationReloading = false;
   const cockpit = buildCockpit(windshieldCanvas);
 
   const effects = buildVehicleEffects(track);
@@ -102,6 +106,9 @@ function main(): void {
   let personalBest = loadPb();
   let wireframeOn = false;
 
+  const INTRO_DURATION = 4.0;
+  let introTimer = 0;
+  let stageTimerRunning = false;
   let countdownTimer = 0;
   let lastBeepStep = 4;
   let stageTime = 0;
@@ -123,7 +130,28 @@ function main(): void {
     road.setWeather(w);
     physics.setWeather(w);
     effects.setWeather(w);
+    if (gasStation) gasStation.setWeather(w);
     post.setWeather(w);
+  };
+
+  const ensureGasStationLoaded = () => {
+    if (gasStation?.isLoaded() || stationReloading) return;
+    stationReloading = true;
+    loadGasStation(maxAnisotropy)
+      .then((station) => {
+        stationReloading = false;
+        if (physics.s > GAS_STATION_UNLOAD_S && gameState === 'driving' && stageTimerRunning) {
+          station.dispose();
+          return;
+        }
+        gasStation = station;
+        gasStation.setWeather(weather);
+        scene.add(gasStation.group);
+      })
+      .catch((err: unknown) => {
+        stationReloading = false;
+        console.error('Gas station reload error:', err);
+      });
   };
 
   const FIXED_DT = 1 / 120;
@@ -141,36 +169,47 @@ function main(): void {
   });
   window.addEventListener('focus', resetFrameClock);
 
+  const finishIntro = (skipped: boolean) => {
+    if (gameState !== 'intro') return;
+    gameState = 'driving';
+    if (skipped) {
+      cameraRig.setMode('chase');
+      cameraRig.snap();
+    } else {
+      cameraRig.mode = 'chase';
+    }
+    hud.setCameraLabel('chase');
+    hud.setState('driving', gameMode);
+    hud.setTimerPrompt(true, gameMode);
+    hud.showSplitToast(
+      gameMode === 'stage' ? 'DRIVE OUT TO START LINE' : 'SCENIC TOURER — ENJOY MANALI',
+      'info'
+    );
+  };
+
   const startRun = (mode: GameMode, w: WeatherPreset, q: QualityPreset) => {
-    if (!car) return; // Do not start countdown until car model is ready
+    if (!car) return;
     audio.unlock();
+    ensureGasStationLoaded();
     gameMode = mode;
     applyWeather(w);
     applyQuality(q);
     physics.resetToStart();
     effects.clear();
     stageTime = 0;
+    stageTimerRunning = false;
     sectorTimes = [0, 0, 0];
     sectorPassed = [false, false];
+    introTimer = 0;
     resetFrameClock();
 
-    cameraRig.setMode('chase');
-    cameraRig.snap();
     car.setCockpitVisibility(false);
     hud.setCameraLabel('chase');
+    props.setStartLight('amber');
 
-    if (mode === 'stage') {
-      gameState = 'countdown';
-      countdownTimer = 3.2;
-      lastBeepStep = 4;
-      props.setStartLight('red');
-      hud.setCountdownText('3', false);
-    } else {
-      gameState = 'driving';
-      props.setStartLight('green');
-      hud.showSplitToast('SCENIC TOURER — ENJOY MANALI', 'info');
-    }
-    hud.setState(gameState, gameMode);
+    gameState = 'intro';
+    audio.playEngineStart();
+    hud.setState('intro', gameMode);
   };
 
   const toggleWireframe = () => {
@@ -218,8 +257,10 @@ function main(): void {
     },
     onMainMenu: () => {
       gameState = 'title';
+      ensureGasStationLoaded();
       physics.resetToStart();
       effects.clear();
+      stageTimerRunning = false;
       resetFrameClock();
       cameraRig.setMode('orbit');
       cameraRig.snap();
@@ -228,32 +269,68 @@ function main(): void {
       hud.setPersonalBest(personalBest);
       hud.setState('title', gameMode);
     },
+    onSkipIntro: () => {
+      finishIntro(true);
+    },
   });
 
   hud.setPersonalBest(personalBest);
   hud.setState('title', gameMode);
 
-  // Load optimized GLB car model once with progress bar & error handling
-  loadCarModel(maxAnisotropy, (pct) => {
-    hud.setLoadingProgress(pct);
-  })
-    .then((loadedCar) => {
+  // Load optimized car + gas station GLB models in parallel with live full-screen loading screen
+  let carPct = 0;
+  let stationPct = 0;
+  const updateCombinedProgress = () => {
+    hud.setLoadingStatus(carPct * 0.45 + stationPct * 0.55, carPct, stationPct);
+  };
+
+  Promise.all([
+    loadCarModel(maxAnisotropy, (pct) => {
+      carPct = pct;
+      updateCombinedProgress();
+    }),
+    loadGasStation(maxAnisotropy, (pct) => {
+      stationPct = pct;
+      updateCombinedProgress();
+    }),
+  ])
+    .then(([loadedCar, loadedStation]) => {
       car = loadedCar;
+      gasStation = loadedStation;
+      gasStation.setWeather(weather);
+      scene.add(gasStation.group);
       scene.add(car.root);
       car.bodyGroup.add(cockpit.group);
       car.setWireframe(wireframeOn);
-      car.update(physics.getTelemetry(), physics.getInterpolatedPose(1, renderPose), 0);
+
+      // Sync first frame before fading out loading screen so car + station appear instantly
+      physics.getInterpolatedPose(1, renderPose);
+      const tel = physics.getTelemetry();
+      car.update(tel, renderPose, 0);
+      cameraRig.update(
+        0.016,
+        renderPose.position,
+        renderPose.quaternion,
+        renderPose.heave,
+        tel,
+        0
+      );
+      gasStation.update(0.016, 0);
+      atmosphere.update(0.016, camera.position, renderPose.position, 0);
+      post.render();
+
       hud.setModelReady();
     })
     .catch((err: unknown) => {
-      const msg = err instanceof Error ? err.message : 'Unable to load car.glb';
+      const msg = err instanceof Error ? err.message : 'Unable to load models';
       hud.setLoadingError(msg);
-      console.error('Car model load error:', err);
+      console.error('Model load error:', err);
     });
 
   // Clean resource disposal on unload
   window.addEventListener('beforeunload', () => {
     if (car) car.dispose();
+    if (gasStation) gasStation.dispose();
     effects.dispose();
     post.dispose();
     atmosphere.dispose();
@@ -264,7 +341,7 @@ function main(): void {
     renderer.dispose();
   });
 
-  // Number keys 1–6 switch acceptance orbit views; V toggles wireframe
+  // Number keys 1–6 switch acceptance orbit views; V toggles wireframe; Space/Enter/Esc skips intro
   const orbitKeyMap: Record<string, OrbitView> = {
     Digit1: 'auto',
     Digit2: 'side',
@@ -274,6 +351,13 @@ function main(): void {
     Digit6: 'top',
   };
   window.addEventListener('keydown', (e) => {
+    if (gameState === 'intro') {
+      if (e.code === 'Space' || e.code === 'Enter' || e.code === 'Escape') {
+        e.preventDefault();
+        finishIntro(true);
+      }
+      return;
+    }
     if (e.code === 'KeyV') {
       toggleWireframe();
       return;
@@ -362,9 +446,17 @@ function main(): void {
       }
     }
 
+    // Skippable 4 s intro camera orbit under the gas station canopy
+    if (gameState === 'intro' && car) {
+      introTimer += frameDt;
+      if ((input.throttle > 0.25 && introTimer > 0.35) || introTimer >= INTRO_DURATION) {
+        finishIntro(input.throttle > 0.25 && introTimer < INTRO_DURATION);
+      }
+    }
+
     // 1. Physics (120 Hz fixed step)
     let alpha = 1;
-    if (car && (gameState === 'driving' || gameState === 'countdown')) {
+    if (car && (gameState === 'driving' || gameState === 'countdown' || gameState === 'intro')) {
       accumulator = Math.min(accumulator + frameDt, FIXED_DT * 6);
       while (accumulator >= FIXED_DT) {
         physics.step(FIXED_DT, input, gameState === 'driving');
@@ -380,7 +472,31 @@ function main(): void {
       alpha = Math.max(0, Math.min(1, accumulator / FIXED_DT));
 
       if (gameState === 'driving') {
-        stageTime += frameDt;
+        // Unload gas station strictly once well past start line & far behind in mist
+        if (
+          gasStation &&
+          gasStation.isLoaded() &&
+          stageTimerRunning &&
+          physics.s > GAS_STATION_UNLOAD_S
+        ) {
+          gasStation.unload();
+          gasStation = null;
+        }
+
+        // Start stage timer only once player drives out and crosses start line on the road
+        if (!stageTimerRunning && physics.s >= STAGE_START_LINE_S) {
+          stageTimerRunning = true;
+          props.setStartLight('green');
+          hud.setTimerPrompt(false, gameMode);
+          if (gameMode === 'stage') {
+            audio.playBeep(880, 0.28);
+            hud.showSplitToast('GO! TIMING STARTED', 'fast');
+          }
+        }
+
+        if (stageTimerRunning) {
+          stageTime += frameDt;
+        }
 
         // Sector checkpoints (S1, S2)
         if (!sectorPassed[0] && physics.s >= track.sectorLengths[0]) {
@@ -428,7 +544,10 @@ function main(): void {
             hud.showFinishCard(record, isNewPb, personalBest);
           } else {
             hud.showSplitToast('SUMMIT REACHED! PRESS R OR ESC', 'fast');
+            ensureGasStationLoaded();
             physics.resetToStart();
+            stageTimerRunning = false;
+            stageTime = 0;
             accumulator = 0;
             cameraRig.snap();
           }
@@ -445,17 +564,32 @@ function main(): void {
     if (car) {
       car.update(tel, renderPose, elapsedClock);
     }
-    cockpit.update(tel, frameDt, weather, cameraRig.mode === 'cockpit' && gameState !== 'title');
+    cockpit.update(
+      tel,
+      frameDt,
+      weather,
+      cameraRig.mode === 'cockpit' && gameState !== 'title' && gameState !== 'intro'
+    );
 
     // 3. Camera (follows interpolated pose) + followers & GPU particles
-    cameraRig.update(
-      frameDt,
-      renderPose.position,
-      renderPose.quaternion,
-      renderPose.heave,
-      tel,
-      elapsedClock
-    );
+    if (gameState === 'intro') {
+      cameraRig.updateIntro(
+        Math.min(1, introTimer / INTRO_DURATION),
+        frameDt,
+        renderPose.position,
+        renderPose.quaternion,
+        elapsedClock
+      );
+    } else {
+      cameraRig.update(
+        frameDt,
+        renderPose.position,
+        renderPose.quaternion,
+        renderPose.heave,
+        tel,
+        elapsedClock
+      );
+    }
     effects.update(
       frameDt,
       renderPose.position,
@@ -466,11 +600,18 @@ function main(): void {
       elapsedClock
     );
     atmosphere.update(frameDt, camera.position, renderPose.position, elapsedClock);
+    if (gasStation && gasStation.isLoaded()) {
+      gasStation.update(frameDt, elapsedClock);
+    }
     props.update(elapsedClock);
     terrain.update(elapsedClock);
 
     // Update procedural audio
-    audio.update(tel, gameState === 'driving' || gameState === 'countdown', input.horn);
+    audio.update(
+      tel,
+      gameState === 'driving' || gameState === 'countdown' || gameState === 'intro',
+      input.horn
+    );
 
     // Update DOM HUD
     if (gameState === 'driving' || gameState === 'countdown') {

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { TrackSpline } from '../track/spline';
 import { BRO_SIGN_SPECS, TRACK_ZONES, type BroSignSpec } from '../track/trackData';
+import { STAGE_START_LINE_S } from './gasStationConfig';
 
 export interface WorldProps {
   group: THREE.Group;
@@ -310,8 +311,8 @@ export function buildWorldProps(track: TrackSpline): WorldProps {
   wfGroup.add(mistBlob);
   group.add(wfGroup);
 
-  // 5. Slim Start Gate positioned 7m ahead so the entire arch & countdown lamps fit in the chase camera
-  const startS = track.getSampleAtS(7.0);
+  // 5. Slim Start Gate positioned on the road timing line (STAGE_START_LINE_S)
+  const startS = track.getSampleAtS(STAGE_START_LINE_S);
   const startGroup = new THREE.Group();
   startGroup.position.copy(startS.pos);
   startGroup.lookAt(
@@ -367,6 +368,39 @@ export function buildWorldProps(track: TrackSpline): WorldProps {
     bulb.position.set((i - 1) * 0.62, 3.62, -0.10);
     startGroup.add(bulb);
   }
+
+  // Painted white START timing strip directly beneath the start gantry
+  const startStripCanvas = document.createElement('canvas');
+  startStripCanvas.width = 256;
+  startStripCanvas.height = 64;
+  const sctx = startStripCanvas.getContext('2d')!;
+  sctx.fillStyle = '#f2f4ee';
+  sctx.fillRect(0, 18, 256, 28);
+  sctx.fillStyle = '#1b2024';
+  sctx.font = '800 22px sans-serif';
+  sctx.textAlign = 'center';
+  sctx.textBaseline = 'middle';
+  sctx.fillText('START  /  प्रारंभ', 128, 32);
+  const startStripTex = trackTex(new THREE.CanvasTexture(startStripCanvas));
+  startStripTex.colorSpace = THREE.SRGBColorSpace;
+  const startStrip = new THREE.Mesh(
+    trackGeo(new THREE.PlaneGeometry(startS.roadWidth * 0.94, 1.45)),
+    trackMat(
+      new THREE.MeshStandardMaterial({
+        map: startStripTex,
+        roughness: 0.68,
+        transparent: true,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
+      })
+    )
+  );
+  startStrip.rotation.x = -Math.PI / 2;
+  startStrip.position.y = 0.088;
+  startGroup.add(startStrip);
+
   group.add(startGroup);
 
   // 6. Sector 1 & Sector 2 Checkpoint Flags (posts outside road + shoulder)

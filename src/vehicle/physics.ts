@@ -2,6 +2,12 @@ import * as THREE from 'three';
 import type { TrackSpline } from '../track/spline';
 import type { InputState, SurfaceType, VehicleTelemetry, WeatherPreset } from '../types';
 import { damp, dampFactor } from '../utils/math';
+import {
+  GAS_STATION_COLLIDERS,
+  GAS_STATION_FORECOURT_PAD,
+  GAS_STATION_SPAWN,
+  isInStationForecourt,
+} from '../world/gasStationConfig';
 
 const GEAR_RATIOS = [0, 3.82, 2.36, 1.68, 1.31, 1.0, 0.79];
 const FINAL_DRIVE = 3.26;
@@ -122,6 +128,7 @@ export class VehiclePhysics {
   private readonly tmpFwdFlat = new THREE.Vector3();
   private readonly tmpFwdOnRoad = new THREE.Vector3();
   private readonly tmpLeftOnRoad = new THREE.Vector3();
+  private readonly tmpUpFlat = new THREE.Vector3(0, 1, 0);
   private readonly tmpBasisMat = new THREE.Matrix4();
   private readonly telemetryOut: VehicleTelemetry = {
     speedMs: 0,
@@ -194,13 +201,13 @@ export class VehiclePhysics {
 
   resetToStart(): void {
     const start = this.track.getStartTransform();
-    this.position.copy(start.pos);
+    this.position.set(GAS_STATION_SPAWN.x, GAS_STATION_SPAWN.y, GAS_STATION_SPAWN.z);
     this.velocity.set(0, 0, 0);
-    this.yaw = start.yaw;
+    this.yaw = GAS_STATION_SPAWN.yaw;
     this.yawRate = 0;
     this.suspPitch = 0;
     this.suspRoll = 0;
-    this.pitch = -Math.asin(Math.max(-0.45, Math.min(0.45, start.sample.slope)));
+    this.pitch = 0;
     this.roll = 0;
     this.heave = 0;
     this.wheelSpin = 0;
@@ -217,7 +224,6 @@ export class VehiclePhysics {
     this.backfireIntensity = 0;
     this.braking = false;
     this.sampleIndex = start.sample.index;
-    this.s = 0;
     this.lateralOffset = 0;
     this.offroadWarning = false;
     this.shiftCooldown = 0;
@@ -228,10 +234,17 @@ export class VehiclePhysics {
       this.weather,
       this.sampleIndex
     );
-    this.smoothedRoadY = q.roadY + 0.02;
+    this.s = q.s;
+    this.lateralOffset = q.lateralOffset;
+    this.surface =
+      this.weather === 'monsoon'
+        ? 'wet_tarmac'
+        : this.weather === 'snow'
+          ? 'snow_shoulder'
+          : 'tarmac';
+    this.smoothedRoadY = GAS_STATION_FORECOURT_PAD.y + 0.02;
     this.position.y = this.smoothedRoadY;
-    this.roadNormal.copy(q.up).normalize();
-    this.pitch = -Math.asin(Math.max(-0.45, Math.min(0.45, q.tangent.y)));
+    this.roadNormal.set(0, 1, 0);
     this.updateRoadAlignedQuaternion(this.yaw, this.roadNormal, this.quaternion);
     this.syncPreviousState();
   }
@@ -303,16 +316,30 @@ export class VehiclePhysics {
     this.roadNormal.lerp(q.up, dampFactor(16, dt)).normalize();
 
     if (!allowDriving) {
-      // Idle revving allowed during countdown!
+      // Idle revving allowed during intro/countdown!
+      const inStation = isInStationForecourt(this.position.x, this.position.z);
       const revTarget = IDLE_RPM + input.throttle * 4200;
       this.rpm = damp(this.rpm, revTarget, 9, dt);
       this.boostPsi = damp(this.boostPsi, input.throttle * 5.5, 4, dt);
-      this.smoothedRoadY = damp(this.smoothedRoadY, q.roadY + 0.02, 26, dt);
+      const targetIdleY = inStation ? GAS_STATION_FORECOURT_PAD.y + 0.02 : q.roadY + 0.02;
+      this.smoothedRoadY = damp(this.smoothedRoadY, targetIdleY, 26, dt);
       this.position.y = this.smoothedRoadY;
       this.suspPitch = damp(this.suspPitch, 0, 10, dt);
       this.suspRoll = damp(this.suspRoll, 0, 12, dt);
-      this.pitch = -Math.asin(Math.max(-0.45, Math.min(0.45, q.tangent.y))) + this.suspPitch;
+      this.pitch = inStation
+        ? this.suspPitch
+        : -Math.asin(Math.max(-0.45, Math.min(0.45, q.tangent.y))) + this.suspPitch;
       this.roll = this.suspRoll;
+      if (inStation) {
+        this.roadNormal.lerp(this.tmpUpFlat.set(0, 1, 0), dampFactor(16, dt)).normalize();
+        this.surface =
+          this.weather === 'monsoon'
+            ? 'wet_tarmac'
+            : this.weather === 'snow'
+              ? 'snow_shoulder'
+              : 'tarmac';
+        this.offroadWarning = false;
+      }
       this.updateRoadAlignedQuaternion(this.yaw, this.roadNormal, this.quaternion);
       this.braking = input.brake > 0.1 || input.handbrake > 0.1;
       return;
@@ -496,22 +523,124 @@ export class VehiclePhysics {
     this.sampleIndex = qAfter.sampleIndex;
     this.s = qAfter.s;
     this.lateralOffset = qAfter.lateralOffset;
-    this.surface = qAfter.surfaceType;
+    const inStation = isInStationForecourt(this.position.x, this.position.z);
 
-    // Velocity feedforward + exponential residual damping (zero hill sinking/floating!)
-    const targetRoadY = qAfter.roadY + 0.02;
-    const vAlongRoad =
-      this.velocity.x * qAfter.tangent.x + this.velocity.z * qAfter.tangent.z;
-    this.smoothedRoadY += vAlongRoad * qAfter.tangent.y * dt;
-    this.smoothedRoadY = damp(this.smoothedRoadY, targetRoadY, 26, dt);
-    this.position.y = this.smoothedRoadY;
-    this.roadNormal.lerp(qAfter.up, dampFactor(16, dt)).normalize();
+    if (inStation) {
+      // Smooth blend between flat concrete forecourt (x <= -6) and highway edge (x = -4)
+      const edgeBlend = Math.max(0, Math.min(1, (this.position.x + 6.0) / 2.0));
+      const padY =
+        GAS_STATION_FORECOURT_PAD.y * (1 - edgeBlend) + qAfter.roadY * edgeBlend + 0.02;
+      this.smoothedRoadY = damp(this.smoothedRoadY, padY, 26, dt);
+      this.position.y = this.smoothedRoadY;
+      this.tmpFwdFlat.set(
+        qAfter.up.x * edgeBlend,
+        (1 - edgeBlend) + qAfter.up.y * edgeBlend,
+        qAfter.up.z * edgeBlend
+      ).normalize();
+      this.roadNormal.lerp(this.tmpFwdFlat, dampFactor(16, dt)).normalize();
+      this.surface =
+        this.weather === 'monsoon'
+          ? 'wet_tarmac'
+          : this.weather === 'snow'
+            ? 'snow_shoulder'
+            : 'tarmac';
+      this.offroadWarning = false;
+    } else {
+      this.surface = qAfter.surfaceType;
+      // Velocity feedforward + exponential residual damping (zero hill sinking/floating!)
+      const targetRoadY = qAfter.roadY + 0.02;
+      const vAlongRoad =
+        this.velocity.x * qAfter.tangent.x + this.velocity.z * qAfter.tangent.z;
+      this.smoothedRoadY += vAlongRoad * qAfter.tangent.y * dt;
+      this.smoothedRoadY = damp(this.smoothedRoadY, targetRoadY, 26, dt);
+      this.position.y = this.smoothedRoadY;
+      this.roadNormal.lerp(qAfter.up, dampFactor(16, dt)).normalize();
+      this.offroadWarning = Math.abs(qAfter.lateralOffset) > qAfter.roadWidth * 0.5 + 0.5;
+    }
     this.updateRoadAlignedQuaternion(this.yaw, this.roadNormal, this.quaternion);
 
-    const maxAllowedLat = qAfter.roadWidth * 0.5 + qAfter.shoulderWidth + 1.1;
-    this.offroadWarning = Math.abs(qAfter.lateralOffset) > qAfter.roadWidth * 0.5 + 0.5;
+    // 2-sphere (front & rear bumper) vs AABB collision against gas station structures
+    if (inStation || (this.position.x < -2.0 && this.position.z < 16.0 && this.position.z > -28.0)) {
+      const bumperRadius = 0.94;
+      for (let b = 0; b < 2; b++) {
+        const sign = b === 0 ? 1 : -1;
+        const sx = this.position.x + this.fwd.x * (1.35 * sign);
+        const sz = this.position.z + this.fwd.z * (1.35 * sign);
+        for (let i = 0; i < GAS_STATION_COLLIDERS.length; i++) {
+          const box = GAS_STATION_COLLIDERS[i];
+          const cx = Math.max(box.minX, Math.min(box.maxX, sx));
+          const cz = Math.max(box.minZ, Math.min(box.maxZ, sz));
+          let dx = sx - cx;
+          let dz = sz - cz;
+          const distSq = dx * dx + dz * dz;
+          if (distSq >= bumperRadius * bumperRadius) continue;
 
-    if (Math.abs(qAfter.lateralOffset) > maxAllowedLat) {
+          let nx = 0;
+          let nz = 0;
+          let pen = 0;
+          if (distSq > 1e-6) {
+            const d = Math.sqrt(distSq);
+            nx = dx / d;
+            nz = dz / d;
+            pen = bumperRadius - d;
+          } else {
+            // Inside box: push along minimum penetration axis
+            const dLeft = Math.abs(sx - box.minX);
+            const dRight = Math.abs(box.maxX - sx);
+            const dMinZ = Math.abs(sz - box.minZ);
+            const dMaxZ = Math.abs(box.maxZ - sz);
+            const m = Math.min(dLeft, dRight, dMinZ, dMaxZ);
+            if (m === dLeft) {
+              nx = -1;
+              pen = dLeft + bumperRadius;
+            } else if (m === dRight) {
+              nx = 1;
+              pen = dRight + bumperRadius;
+            } else if (m === dMinZ) {
+              nz = -1;
+              pen = dMinZ + bumperRadius;
+            } else {
+              nz = 1;
+              pen = dMaxZ + bumperRadius;
+            }
+          }
+
+          this.position.x += nx * pen;
+          this.position.z += nz * pen;
+          const vn = this.velocity.x * nx + this.velocity.z * nz;
+          if (vn < -0.2) {
+            this.events.wallHit = Math.max(this.events.wallHit, Math.min(1, -vn / 12));
+            this.velocity.x -= nx * vn * 1.28;
+            this.velocity.z -= nz * vn * 1.28;
+            this.velocity.multiplyScalar(0.80);
+            this.yawRate *= 0.4;
+          }
+        }
+      }
+
+      // Outer forecourt boundary fence (west & back)
+      if (this.position.x < -26.5) {
+        this.position.x = -26.5;
+        if (this.velocity.x < 0) {
+          this.events.wallHit = Math.max(this.events.wallHit, Math.min(1, -this.velocity.x / 14));
+          this.velocity.x = -this.velocity.x * 0.25;
+        }
+      }
+      if (this.position.z < -24.5) {
+        this.position.z = -24.5;
+        if (this.velocity.z < 0) {
+          this.events.wallHit = Math.max(this.events.wallHit, Math.min(1, -this.velocity.z / 14));
+          this.velocity.z = -this.velocity.z * 0.25;
+        }
+      }
+    }
+
+    const maxAllowedLat = qAfter.roadWidth * 0.5 + qAfter.shoulderWidth + 1.1;
+    // Gas station sits on the -X (right) side of the start straight: lateralOffset < 0
+    const allowStationOpening =
+      this.position.z >= -26.0 && this.position.z <= 14.0 && qAfter.lateralOffset < 0;
+
+    if (!allowStationOpening && Math.abs(qAfter.lateralOffset) > maxAllowedLat) {
       const sideSign = Math.sign(qAfter.lateralOffset);
       const excess = Math.abs(qAfter.lateralOffset) - maxAllowedLat;
       // Push back inside mountain cliff / parapet wall
@@ -529,8 +658,8 @@ export class VehiclePhysics {
       }
     }
 
-    // Prevent driving backwards behind start line
-    if (this.s < -12) {
+    // Prevent driving backwards behind start line once past the opening stretch
+    if (!inStation && this.s < -12) {
       const st = this.track.getSampleAtS(-10);
       this.position.x = st.pos.x;
       this.position.z = st.pos.z;

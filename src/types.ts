@@ -2,7 +2,7 @@ export type GameMode = 'stage' | 'tourer';
 export type WeatherPreset = 'monsoon' | 'morning' | 'golden' | 'snow';
 export type QualityPreset = 'low' | 'medium' | 'high';
 export type CameraMode = 'orbit' | 'chase' | 'hood' | 'cockpit';
-export type GameState = 'title' | 'countdown' | 'driving' | 'paused' | 'finished';
+export type GameState = 'title' | 'intro' | 'countdown' | 'driving' | 'paused' | 'finished';
 
 export type SurfaceType =
   | 'tarmac'

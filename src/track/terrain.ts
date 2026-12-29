@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { TrackSpline } from './spline';
 import { TRACK_ZONES } from './trackData';
+import { GAS_STATION_FORECOURT_PAD } from '../world/gasStationConfig';
 
 // Fast deterministic hash noise for sculpted Himalayan slopes
 function hash2(ix: number, iz: number): number {
@@ -113,6 +114,24 @@ export function buildTerrain(track: TrackSpline): TerrainAssets {
         }
       } else {
         y = macroY;
+      }
+
+      // Flatten smoothly under the gas station forecourt pad & blend into surrounding hills
+      const dxPad = Math.max(
+        GAS_STATION_FORECOURT_PAD.minX - x,
+        0,
+        x - GAS_STATION_FORECOURT_PAD.maxX
+      );
+      const dzPad = Math.max(
+        GAS_STATION_FORECOURT_PAD.minZ - z,
+        0,
+        z - GAS_STATION_FORECOURT_PAD.maxZ
+      );
+      const dStation = Math.hypot(dxPad, dzPad);
+      if (dStation < 18.0) {
+        const padBlend = smoothstep(0.0, 18.0, dStation);
+        const padUnderY = -0.14;
+        y = padUnderY * (1 - padBlend) + y * padBlend;
       }
 
       heightGrid[idx] = y;

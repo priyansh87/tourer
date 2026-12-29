@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { WeatherPreset } from '../types';
+import { GAS_STATION_CANOPY_BOUNDS } from './gasStationConfig';
 
 export interface AtmosphereSystem {
   group: THREE.Group;
@@ -381,6 +382,11 @@ export function createAtmosphere(
     rimLight.target.updateMatrixWorld();
 
     if (activeConfig.precipMode === 'rain') {
+      const cMinX = GAS_STATION_CANOPY_BOUNDS.minX;
+      const cMaxX = GAS_STATION_CANOPY_BOUNDS.maxX;
+      const cMinZ = GAS_STATION_CANOPY_BOUNDS.minZ;
+      const cMaxZ = GAS_STATION_CANOPY_BOUNDS.maxZ;
+      const cRoofY = GAS_STATION_CANOPY_BOUNDS.roofY;
       for (let i = 0; i < rainCount; i++) {
         const ox = rainSeeds[i * 3];
         const oy = ((rainSeeds[i * 3 + 1] - time * 30) % 22 + 22) % 22 - 5;
@@ -388,16 +394,34 @@ export function createAtmosphere(
         const x = cameraPos.x + ox;
         const y = cameraPos.y + oy;
         const z = cameraPos.z + oz;
+        // Stop rain falling through the gas station canopy roof onto the car
+        if (x >= cMinX && x <= cMaxX && z >= cMinZ && z <= cMaxZ && y <= cRoofY) {
+          rainPosAttr.setXYZ(i * 2, 0, -999, 0);
+          rainPosAttr.setXYZ(i * 2 + 1, 0, -999, 0);
+          continue;
+        }
         rainPosAttr.setXYZ(i * 2, x, y, z);
         rainPosAttr.setXYZ(i * 2 + 1, x - 0.05, y - 0.58, z - 0.025);
       }
       rainPosAttr.needsUpdate = true;
     } else if (activeConfig.precipMode === 'snow') {
+      const cMinX = GAS_STATION_CANOPY_BOUNDS.minX;
+      const cMaxX = GAS_STATION_CANOPY_BOUNDS.maxX;
+      const cMinZ = GAS_STATION_CANOPY_BOUNDS.minZ;
+      const cMaxZ = GAS_STATION_CANOPY_BOUNDS.maxZ;
+      const cRoofY = GAS_STATION_CANOPY_BOUNDS.roofY;
       for (let i = 0; i < snowCount; i++) {
         const ox = snowOffsets[i * 3] + Math.sin(time * 0.9 + i) * 1.4;
         const oy = ((snowOffsets[i * 3 + 1] - time * 3.6) % 30 + 30) % 30 - 8;
         const oz = snowOffsets[i * 3 + 2] + Math.cos(time * 0.7 + i * 1.3) * 1.2;
-        snowPosAttr.setXYZ(i, cameraPos.x + ox, cameraPos.y + oy, cameraPos.z + oz);
+        const x = cameraPos.x + ox;
+        const y = cameraPos.y + oy;
+        const z = cameraPos.z + oz;
+        if (x >= cMinX && x <= cMaxX && z >= cMinZ && z <= cMaxZ && y <= cRoofY) {
+          snowPosAttr.setXYZ(i, 0, -999, 0);
+          continue;
+        }
+        snowPosAttr.setXYZ(i, x, y, z);
       }
       snowPosAttr.needsUpdate = true;
     }

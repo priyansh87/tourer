@@ -239,6 +239,67 @@ export class EngineAudio {
     osc.stop(now + duration + 0.02);
   }
 
+  /**
+   * Procedural cold-start ignition sequence: 0.75s starter crank followed by a 1.1s engine bark.
+   */
+  playEngineStart(): void {
+    if (!this.ready || !this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+
+    // 1. Starter motor crank pulses (~9 Hz AM)
+    const crankOsc = this.ctx.createOscillator();
+    crankOsc.type = 'sawtooth';
+    crankOsc.frequency.setValueAtTime(92, now);
+    crankOsc.frequency.linearRampToValueAtTime(118, now + 0.72);
+    const crankFilter = this.ctx.createBiquadFilter();
+    crankFilter.type = 'bandpass';
+    crankFilter.frequency.value = 380;
+    crankFilter.Q.value = 2.2;
+    const crankGain = this.ctx.createGain();
+    crankGain.gain.setValueAtTime(0.001, now);
+    for (let i = 0; i < 6; i++) {
+      const t0 = now + i * 0.118;
+      crankGain.gain.linearRampToValueAtTime(0.18, t0 + 0.025);
+      crankGain.gain.exponentialRampToValueAtTime(0.025, t0 + 0.095);
+    }
+    crankGain.gain.exponentialRampToValueAtTime(0.001, now + 0.78);
+    crankOsc.connect(crankFilter);
+    crankFilter.connect(crankGain);
+    crankGain.connect(this.masterGain);
+    crankOsc.start(now);
+    crankOsc.stop(now + 0.80);
+
+    // 2. Ignition catch bark & flare settling into warm idle
+    const barkStart = now + 0.72;
+    const barkOsc = this.ctx.createOscillator();
+    barkOsc.type = 'sawtooth';
+    barkOsc.frequency.setValueAtTime(42, barkStart);
+    barkOsc.frequency.exponentialRampToValueAtTime(132, barkStart + 0.18);
+    barkOsc.frequency.exponentialRampToValueAtTime(52, barkStart + 1.05);
+    const barkSub = this.ctx.createOscillator();
+    barkSub.type = 'triangle';
+    barkSub.frequency.setValueAtTime(21, barkStart);
+    barkSub.frequency.exponentialRampToValueAtTime(66, barkStart + 0.18);
+    barkSub.frequency.exponentialRampToValueAtTime(26, barkStart + 1.05);
+    const barkFilter = this.ctx.createBiquadFilter();
+    barkFilter.type = 'lowpass';
+    barkFilter.frequency.setValueAtTime(260, barkStart);
+    barkFilter.frequency.exponentialRampToValueAtTime(1650, barkStart + 0.18);
+    barkFilter.frequency.exponentialRampToValueAtTime(420, barkStart + 1.05);
+    const barkGain = this.ctx.createGain();
+    barkGain.gain.setValueAtTime(0.001, barkStart);
+    barkGain.gain.linearRampToValueAtTime(0.32, barkStart + 0.12);
+    barkGain.gain.exponentialRampToValueAtTime(0.001, barkStart + 1.15);
+    barkOsc.connect(barkFilter);
+    barkSub.connect(barkFilter);
+    barkFilter.connect(barkGain);
+    barkGain.connect(this.masterGain);
+    barkOsc.start(barkStart);
+    barkSub.start(barkStart);
+    barkOsc.stop(barkStart + 1.2);
+    barkSub.stop(barkStart + 1.2);
+  }
+
   update(tel: VehicleTelemetry, active: boolean, horn: boolean): void {
     if (!this.ready || !this.ctx || !this.oscMain || !this.oscSub || !this.oscSix || !this.engineFilter || !this.engineGain || !this.turboOsc || !this.turboGain || !this.tireFilter || !this.tireGain || !this.windFilter || !this.windGain || !this.hornGain) {
       return;

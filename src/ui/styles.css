@@ -637,6 +637,294 @@ body {
   color: var(--accent-green);
 }
 
+/* Intro Orbit Skip Prompt */
+.intro-skip-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.intro-skip-pill {
+  position: absolute;
+  bottom: 34px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 10px 22px;
+  border-radius: 999px;
+  background: var(--bg-glass-strong);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--border-glass);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.48);
+}
+
+.intro-skip-pill kbd {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 4px;
+  padding: 1px 6px;
+  margin: 0 2px;
+  color: var(--accent);
+}
+
+/* ---------- FULL-SCREEN ATMOSPHERIC LOADING SCREEN ---------- */
+.loading-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  pointer-events: auto;
+  background:
+    radial-gradient(ellipse 90% 62% at 50% 18%, rgba(118, 146, 140, 0.28) 0%, rgba(28, 39, 38, 0.12) 48%, rgba(7, 11, 14, 0.96) 100%),
+    linear-gradient(180deg, #1b2526 0%, #10181b 52%, #080c0f 100%);
+  opacity: 1;
+  transition: opacity 0.55s ease-out;
+}
+
+.loading-screen.fade-out {
+  opacity: 0;
+  pointer-events: none;
+}
+
+@keyframes lsRainDrift {
+  from {
+    background-position: 0 0, 0 0;
+  }
+  to {
+    background-position: -32px 260px, -18px 180px;
+  }
+}
+
+.ls-rain {
+  position: absolute;
+  inset: -40px;
+  pointer-events: none;
+  opacity: 0.22;
+  background-image:
+    repeating-linear-gradient(
+      102deg,
+      transparent 0px,
+      transparent 28px,
+      rgba(205, 224, 228, 0.28) 28.5px,
+      transparent 29.5px
+    ),
+    repeating-linear-gradient(
+      104deg,
+      transparent 0px,
+      transparent 53px,
+      rgba(182, 206, 212, 0.16) 53.5px,
+      transparent 54.5px
+    );
+  animation: lsRainDrift 1.3s linear infinite;
+  mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 84%, transparent 100%);
+}
+
+.ls-mountains {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  width: 100%;
+  height: 46vh;
+  pointer-events: none;
+}
+
+.ls-peak-far {
+  fill: rgba(46, 62, 62, 0.42);
+}
+
+.ls-peak-mid {
+  fill: rgba(24, 34, 34, 0.68);
+}
+
+.ls-peak-near {
+  fill: rgba(11, 17, 18, 0.92);
+}
+
+.ls-road-track {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.12);
+  stroke-width: 3.5;
+  stroke-linecap: round;
+}
+
+.ls-road-progress {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 4;
+  stroke-linecap: round;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  filter: drop-shadow(0 0 8px rgba(242, 183, 5, 0.7));
+  transition: stroke-dashoffset 0.18s ease-out;
+}
+
+.ls-content {
+  position: relative;
+  z-index: 2;
+  width: min(560px, 90vw);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 10vh;
+}
+
+.ls-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.28em;
+  color: var(--accent);
+  text-transform: uppercase;
+  opacity: 0.92;
+}
+
+.ls-title {
+  font-size: clamp(62px, 9vw, 108px);
+  line-height: 0.86;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  text-shadow: 0 18px 46px rgba(0, 0, 0, 0.72);
+}
+
+.ls-title span {
+  color: var(--accent);
+}
+
+.ls-sub {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.18em;
+  color: #b7c6c8;
+  text-transform: uppercase;
+  margin-bottom: 10px;
+}
+
+.ls-progress-panel {
+  width: 100%;
+  padding: 18px 22px;
+  border-radius: 14px;
+  background: rgba(10, 15, 18, 0.72);
+  backdrop-filter: blur(14px);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.56);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ls-top-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ls-status {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  color: #c8d6d8;
+  text-transform: uppercase;
+  text-align: left;
+}
+
+.ls-pct {
+  font-family: var(--font-mono);
+  font-size: 28px;
+  font-weight: 700;
+  color: var(--text-main);
+  line-height: 1;
+}
+
+.ls-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.09);
+  overflow: visible;
+  position: relative;
+}
+
+.ls-fill {
+  position: relative;
+  width: 0%;
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #b88205 0%, var(--accent) 68%, #ffe17a 100%);
+  box-shadow: 0 0 18px rgba(242, 183, 5, 0.55);
+  transition: width 0.16s ease-out;
+}
+
+.ls-fill::after {
+  content: '';
+  position: absolute;
+  right: -4px;
+  top: 50%;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  transform: translateY(-50%);
+  background: #fff4c4;
+  box-shadow: 0 0 14px 4px rgba(242, 183, 5, 0.85);
+}
+
+.ls-chips {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ls-chip {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #b7c4cc;
+  text-transform: uppercase;
+  transition: all 0.2s ease;
+}
+
+.ls-chip.done {
+  background: rgba(47, 224, 125, 0.14);
+  border-color: rgba(47, 224, 125, 0.55);
+  color: var(--accent-green);
+}
+
+.ls-error {
+  width: 100%;
+  padding: 14px 18px;
+  border-radius: 12px;
+  background: rgba(90, 20, 20, 0.55);
+  border: 1px solid rgba(239, 59, 50, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ls-error-msg {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: #ffc2be;
+}
+
+.ls-retry-btn {
+  width: 100%;
+}
+
 /* ---------- PAUSE & TIME CARD MODAL ---------- */
 .modal-backdrop {
   position: absolute;

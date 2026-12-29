@@ -2,6 +2,16 @@ import * as THREE from 'three';
 import type { TrackSpline } from '../track/spline';
 import type { TerrainAssets } from '../track/terrain';
 import type { QualityPreset } from '../types';
+import { GAS_STATION_CLEAR_ZONE } from './gasStationConfig';
+
+function overlapsClearZone(x: number, z: number, radius: number): boolean {
+  return (
+    x + radius >= GAS_STATION_CLEAR_ZONE.minX &&
+    x - radius <= GAS_STATION_CLEAR_ZONE.maxX &&
+    z + radius >= GAS_STATION_CLEAR_ZONE.minZ &&
+    z - radius <= GAS_STATION_CLEAR_ZONE.maxZ
+  );
+}
 
 export interface VegetationAssets {
   group: THREE.Group;
@@ -68,6 +78,7 @@ export function buildVegetation(
       const tz = s.pos.z + s.left.z * side * dist + s.tangent.z * alongJitter;
 
       // Enforce clearance across ALL switchback tiers including crown radius
+      if (overlapsClearZone(tx, tz, treeRadius)) continue;
       const check = track.queryTerrainSample(tx, tz);
       const minClearance = check.sample.roadWidth * 0.5 + check.sample.shoulderWidth;
       if (check.dist < minClearance + 2.4 + treeRadius) continue;
@@ -164,6 +175,7 @@ export function buildVegetation(
       const rx = s.pos.x + s.left.x * side * dist + (rand() - 0.5) * 8;
       const rz = s.pos.z + s.left.z * side * dist + (rand() - 0.5) * 8;
 
+      if (overlapsClearZone(rx, rz, rockRadius)) continue;
       const check = track.queryTerrainSample(rx, rz);
       const minClearance = check.sample.roadWidth * 0.5 + check.sample.shoulderWidth;
       if (check.dist < minClearance + 1.8 + rockRadius) continue;

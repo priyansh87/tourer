@@ -24,6 +24,7 @@ export interface HudCallbacks {
   onRestart: () => void;
   onSwitchMode: () => void;
   onMainMenu: () => void;
+  onSkipIntro: () => void;
 }
 
 function formatTime(sec: number): string {
@@ -79,6 +80,7 @@ export class GameHud {
   private finishEl!: HTMLElement;
   private countdownEl!: HTMLElement;
   private countdownNum!: HTMLElement;
+  private introSkipEl!: HTMLElement;
 
   private timerLabel!: HTMLElement;
   private timerVal!: HTMLElement;
@@ -105,10 +107,16 @@ export class GameHud {
   private boostVal!: HTMLElement;
 
   private pbLine!: HTMLElement;
-  private loadingEl!: HTMLElement;
-  private loadingLabel!: HTMLElement;
-  private loadingPct!: HTMLElement;
-  private loadingFill!: HTMLElement;
+  private loadingScreen!: HTMLElement;
+  private lsStatus!: HTMLElement;
+  private lsPct!: HTMLElement;
+  private lsFill!: HTMLElement;
+  private lsRoadProgress!: SVGPathElement;
+  private lsChipCar!: HTMLElement;
+  private lsChipStation!: HTMLElement;
+  private lsError!: HTMLElement;
+  private lsErrorMsg!: HTMLElement;
+  private lsRetryBtn!: HTMLButtonElement;
   private driveCta!: HTMLButtonElement;
   private modelReady = false;
 
@@ -161,25 +169,20 @@ export class GameHud {
             </div>
           </div>
 
-          <div class="model-loading" id="model-loading">
-            <div class="loading-row">
-              <span id="loading-label">Loading car model…</span>
-              <span id="loading-pct">0%</span>
-            </div>
-            <div class="loading-track">
-              <div class="loading-fill" id="loading-fill"></div>
-            </div>
-          </div>
-
           <button class="drive-cta" id="drive-cta" disabled>LOADING…</button>
         </div>
 
         <div class="credits-line">
-          Car model: &ldquo;2024 Aston Martin DB12&rdquo; by
+          Car: &ldquo;2024 Aston Martin DB12&rdquo; by
           <a href="https://sketchfab.com/ddiaz-design" target="_blank" rel="noreferrer">Ddiaz Design</a>
           (<a href="https://sketchfab.com/3d-models/2024-aston-martin-db12-8c4ca9512b5344b394df814642be2f3d" target="_blank" rel="noreferrer">Sketchfab</a>,
           <a href="http://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noreferrer">CC BY-NC-SA 4.0</a>)
-          — Modified for Manali Tourer. Non-commercial fan project, not affiliated with or endorsed by Aston Martin.
+          — modified.
+          Gas Station: &ldquo;Abandoned Gas Station&rdquo; by
+          <a href="https://sketchfab.com/IdkCallMeJunia" target="_blank" rel="noreferrer">Mondels</a>
+          (<a href="https://sketchfab.com/3d-models/abandoned-gas-station-723841490e264be39b2e3ca8e0a1df87" target="_blank" rel="noreferrer">Sketchfab</a>,
+          <a href="http://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>)
+          — modified for Manali Tourer. Non-commercial fan project.
         </div>
 
         <div class="title-bottom-row">
@@ -268,6 +271,51 @@ export class GameHud {
         <div class="countdown-num" id="countdown-num">3</div>
       </div>
 
+      <!-- INTRO ORBIT SKIP OVERLAY -->
+      <div class="intro-skip-overlay hidden" id="intro-skip-overlay">
+        <div class="intro-skip-pill">
+          MANALI FUEL STATION · PRESS <kbd>SPACE</kbd> / <kbd>ENTER</kbd> OR CLICK TO SKIP
+        </div>
+      </div>
+
+      <!-- FULL-SCREEN ATMOSPHERIC LOADING SCREEN -->
+      <div class="loading-screen" id="loading-screen">
+        <div class="ls-rain"></div>
+        <svg class="ls-mountains" viewBox="0 0 1440 360" preserveAspectRatio="none" aria-hidden="true">
+          <path class="ls-peak-far" d="M0,250 L140,165 L260,210 L420,96 L585,190 L760,72 L945,176 L1120,108 L1285,182 L1440,122 L1440,360 L0,360 Z"/>
+          <path class="ls-peak-mid" d="M0,285 L190,205 L350,255 L520,158 L690,238 L880,148 L1075,244 L1260,174 L1440,232 L1440,360 L0,360 Z"/>
+          <path class="ls-peak-near" d="M0,318 L240,262 L440,302 L680,248 L920,298 L1190,258 L1440,305 L1440,360 L0,360 Z"/>
+          <path class="ls-road-track" pathLength="100" d="M120,336 C320,300 420,320 560,278 C710,234 790,266 940,224 C1085,184 1210,214 1340,166"/>
+          <path class="ls-road-progress" id="ls-road-progress" pathLength="100" d="M120,336 C320,300 420,320 560,278 C710,234 790,266 940,224 C1085,184 1210,214 1340,166"/>
+        </svg>
+
+        <div class="ls-content">
+          <div class="ls-eyebrow">HIMACHAL PRADESH · NH-3 · ALT 2,050 M</div>
+          <div class="ls-title">MANALI<br/><span>TOURER</span></div>
+          <div class="ls-sub">SS1 · SOLANG HAIRPINS · 2024 ASTON MARTIN DB12</div>
+
+          <div class="ls-progress-panel">
+            <div class="ls-top-row">
+              <span class="ls-status" id="ls-status">PREPARING MONSOON STAGE…</span>
+              <span class="ls-pct" id="ls-pct">0%</span>
+            </div>
+            <div class="ls-track">
+              <div class="ls-fill" id="ls-fill"></div>
+            </div>
+            <div class="ls-chips">
+              <span class="ls-chip done">WORLD ✓</span>
+              <span class="ls-chip" id="ls-chip-car">CAR 0%</span>
+              <span class="ls-chip" id="ls-chip-station">STATION 0%</span>
+            </div>
+          </div>
+
+          <div class="ls-error hidden" id="ls-error">
+            <div class="ls-error-msg" id="ls-error-msg">Unable to load assets.</div>
+            <button class="drive-cta ls-retry-btn" id="ls-retry-btn">RETRY</button>
+          </div>
+        </div>
+      </div>
+
       <!-- PAUSE MODAL -->
       <div class="modal-backdrop hidden" id="pause-modal">
         <div class="time-card">
@@ -295,6 +343,8 @@ export class GameHud {
     this.finishEl = this.root.querySelector('#finish-modal')!;
     this.countdownEl = this.root.querySelector('#countdown-overlay')!;
     this.countdownNum = this.root.querySelector('#countdown-num')!;
+    this.introSkipEl = this.root.querySelector('#intro-skip-overlay')!;
+    this.introSkipEl.addEventListener('click', () => this.cb.onSkipIntro());
 
     this.timerLabel = this.root.querySelector('#timer-label')!;
     this.timerVal = this.root.querySelector('#timer-val')!;
@@ -319,10 +369,17 @@ export class GameHud {
     this.boostFill = this.root.querySelector('#boost-fill')!;
     this.boostVal = this.root.querySelector('#boost-val')!;
     this.pbLine = this.root.querySelector('#pb-val')!;
-    this.loadingEl = this.root.querySelector('#model-loading')!;
-    this.loadingLabel = this.root.querySelector('#loading-label')!;
-    this.loadingPct = this.root.querySelector('#loading-pct')!;
-    this.loadingFill = this.root.querySelector('#loading-fill')!;
+    this.loadingScreen = this.root.querySelector('#loading-screen')!;
+    this.lsStatus = this.root.querySelector('#ls-status')!;
+    this.lsPct = this.root.querySelector('#ls-pct')!;
+    this.lsFill = this.root.querySelector('#ls-fill')!;
+    this.lsRoadProgress = this.root.querySelector('#ls-road-progress')!;
+    this.lsChipCar = this.root.querySelector('#ls-chip-car')!;
+    this.lsChipStation = this.root.querySelector('#ls-chip-station')!;
+    this.lsError = this.root.querySelector('#ls-error')!;
+    this.lsErrorMsg = this.root.querySelector('#ls-error-msg')!;
+    this.lsRetryBtn = this.root.querySelector('#ls-retry-btn')!;
+    this.lsRetryBtn.addEventListener('click', () => window.location.reload());
     this.driveCta = this.root.querySelector('#drive-cta')!;
 
     // Wire mode pills
@@ -412,24 +469,51 @@ export class GameHud {
     if (btn) btn.classList.toggle('active', enabled);
   }
 
-  setLoadingProgress(percent: number): void {
-    const p = Math.max(0, Math.min(100, percent));
-    this.loadingPct.textContent = `${p}%`;
-    this.loadingFill.style.width = `${p}%`;
+  setLoadingStatus(overallPct: number, carPct: number, stationPct: number): void {
+    const p = Math.max(0, Math.min(100, Math.round(overallPct)));
+    const cp = Math.max(0, Math.min(100, Math.round(carPct)));
+    const sp = Math.max(0, Math.min(100, Math.round(stationPct)));
+
+    this.lsPct.textContent = `${p}%`;
+    this.lsFill.style.width = `${p}%`;
+    this.lsRoadProgress.style.strokeDashoffset = `${100 - p}`;
+
+    this.lsChipCar.textContent = cp >= 100 ? 'CAR ✓' : `CAR ${cp}%`;
+    this.lsChipCar.classList.toggle('done', cp >= 100);
+    this.lsChipStation.textContent = sp >= 100 ? 'STATION ✓' : `STATION ${sp}%`;
+    this.lsChipStation.classList.toggle('done', sp >= 100);
+
+    if (p >= 100) {
+      this.lsStatus.textContent = 'ENGINE READY · SOLANG VALLEY';
+    } else if (cp < 100 && sp < 100) {
+      this.lsStatus.textContent = 'STREAMING DB12 & MANALI FUEL STATION…';
+    } else if (cp < 100) {
+      this.lsStatus.textContent = 'TUNING 2024 ASTON MARTIN DB12…';
+    } else {
+      this.lsStatus.textContent = 'BUILDING MANALI FUEL STATION…';
+    }
   }
 
   setModelReady(): void {
     this.modelReady = true;
-    this.loadingEl.classList.add('hidden');
+    this.setLoadingStatus(100, 100, 100);
     this.driveCta.disabled = false;
     this.driveCta.textContent = this.mode === 'stage' ? 'DRIVE STAGE →' : 'FREE DRIVE →';
+    window.setTimeout(() => {
+      this.loadingScreen.classList.add('fade-out');
+      window.setTimeout(() => {
+        this.loadingScreen.classList.add('hidden');
+      }, 580);
+    }, 220);
   }
 
   setLoadingError(message: string): void {
     this.modelReady = false;
-    this.loadingEl.classList.add('error');
-    this.loadingLabel.textContent = `Load failed: ${message}`;
-    this.loadingPct.textContent = 'ERR';
+    this.loadingScreen.classList.remove('hidden', 'fade-out');
+    this.lsStatus.textContent = 'ASSET LOAD FAILED';
+    this.lsPct.textContent = 'ERR';
+    this.lsErrorMsg.textContent = message;
+    this.lsError.classList.remove('hidden');
     this.driveCta.disabled = true;
     this.driveCta.textContent = 'MODEL ERROR';
   }
@@ -441,11 +525,23 @@ export class GameHud {
   setState(state: GameState, mode: GameMode): void {
     this.mode = mode;
     this.titleEl.classList.toggle('hidden', state !== 'title');
-    this.drivingEl.classList.toggle('hidden', state === 'title' || state === 'finished');
+    this.drivingEl.classList.toggle(
+      'hidden',
+      state === 'title' || state === 'intro' || state === 'finished'
+    );
+    this.introSkipEl.classList.toggle('hidden', state !== 'intro');
     this.pauseEl.classList.toggle('hidden', state !== 'paused');
     this.finishEl.classList.toggle('hidden', state !== 'finished');
     this.countdownEl.classList.toggle('hidden', state !== 'countdown');
     this.timerLabel.textContent = mode === 'stage' ? 'STAGE TIMER' : 'SCENIC TOURER';
+  }
+
+  setTimerPrompt(waitingForStartLine: boolean, mode: GameMode): void {
+    if (mode === 'tourer') {
+      this.timerLabel.textContent = 'SCENIC TOURER';
+    } else {
+      this.timerLabel.textContent = waitingForStartLine ? 'DRIVE TO START LINE' : 'STAGE TIMER';
+    }
   }
 
   setCountdownText(text: string, isGo: boolean): void {

@@ -53,6 +53,53 @@ export class CameraRig {
     this.orbitView = view;
   }
 
+  /**
+   * Skippable 4 s intro camera orbit sweeping from front-3/4 under the gas station canopy
+   * smoothly around the car into the exact rear chase camera position (zero hand-off jump).
+   */
+  updateIntro(
+    progress01: number,
+    _dt: number,
+    carPos: THREE.Vector3,
+    carQuat: THREE.Quaternion,
+    _time: number
+  ): void {
+    const p = Math.max(0, Math.min(1, progress01));
+    const t = p * p * (3 - 2 * p); // smooth ease-in-out
+
+    this.fwd.set(0, 0, 1).applyQuaternion(carQuat);
+    const carYaw = Math.atan2(this.fwd.x, this.fwd.z);
+    this.fwdFlat.set(Math.sin(carYaw), 0, Math.cos(carYaw));
+
+    // Sweep angle: +0.85 rad (front-left 3/4 showing canopy, rain & Manali sign) -> +PI (rear chase)
+    const angle = 0.85 + (Math.PI - 0.85) * t;
+    const dist = 5.4 + (6.2 - 5.4) * t;
+    const height = 1.48 + (2.45 - 1.48) * t;
+
+    this.desiredPos.set(
+      carPos.x + Math.sin(carYaw + angle) * dist,
+      carPos.y + height,
+      carPos.z + Math.cos(carYaw + angle) * dist
+    );
+
+    const lookOffsetZ = 0.55 + (8.5 - 0.55) * t;
+    const lookY = 0.72 + (0.95 - 0.72) * t;
+    this.desiredLook
+      .copy(carPos)
+      .addScaledVector(this.fwdFlat, lookOffsetZ)
+      .addScaledVector(this.worldUp, lookY);
+
+    this.camera.position.copy(this.desiredPos);
+    this.camera.lookAt(this.desiredLook);
+    this.camera.fov = 52 + (62 - 52) * t;
+    this.camera.updateProjectionMatrix();
+
+    // Prime chase-cam spring buffer so transitioning to 'chase' at t=1 is seamless
+    this.smoothPos.copy(this.desiredPos);
+    this.smoothLook.copy(this.desiredLook);
+    this.initialized = true;
+  }
+
   update(
     dt: number,
     carPos: THREE.Vector3,

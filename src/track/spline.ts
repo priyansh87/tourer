@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { TRACK_CONTROL_POINTS, TRACK_ZONES } from './trackData';
+import { GAS_STATION_PUDDLES } from '../world/gasStationConfig';
 import type { SurfaceType, WeatherPreset } from '../types';
 
 export interface TrackSample {
@@ -301,6 +302,19 @@ export class TrackSpline {
         worldPos,
         up: sample.up.clone(),
         inWetZone: sample.isWetZone,
+      });
+    }
+
+    // Merge gas station forecourt & exit apron puddles for splash bursts on drive-out
+    for (let i = 0; i < GAS_STATION_PUDDLES.length; i++) {
+      const sp = GAS_STATION_PUDDLES[i];
+      this.puddles.push({
+        s: sp.z,
+        lateralOffset: sp.x,
+        radius: sp.radius,
+        worldPos: new THREE.Vector3(sp.x, sp.y, sp.z),
+        up: new THREE.Vector3(0, 1, 0),
+        inWetZone: false,
       });
     }
   }
