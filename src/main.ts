@@ -9,7 +9,7 @@ import { createPostProcessing } from './post/postProcessing';
 import { buildVegetation } from './world/vegetation';
 import { buildWorldProps } from './world/props';
 import { VehiclePhysics } from './vehicle/physics';
-import { buildSupraCar } from './vehicle/carMesh';
+import { loadCarModel, type CarModel } from './vehicle/carModel';
 import { buildCockpit } from './vehicle/cockpit';
 import { buildVehicleEffects } from './vehicle/effects';
 import { CameraRig, type OrbitView } from './camera/cameraRig';
@@ -81,13 +81,10 @@ function main(): void {
   const props = buildWorldProps(track);
   scene.add(props.group);
 
-  // Build Glossy Jet-Black Mk4 Supra
+  // Vehicle physics, cockpit & tyre effects (GLB car loads asynchronously below)
   const physics = new VehiclePhysics(track);
-  const car = buildSupraCar();
-  scene.add(car.root);
-
+  let car: CarModel | null = null;
   const cockpit = buildCockpit(windshieldCanvas);
-  car.bodyGroup.add(cockpit.group);
 
   const effects = buildVehicleEffects();
   scene.add(effects.group);
@@ -102,6 +99,7 @@ function main(): void {
   let weather: WeatherPreset = 'monsoon';
   let quality: QualityPreset = 'high';
   let personalBest = loadPb();
+  let wireframeOn = false;
 
   let countdownTimer = 0;
   let lastBeepStep = 4;
@@ -127,6 +125,7 @@ function main(): void {
   };
 
   const startRun = (mode: GameMode, w: WeatherPreset, q: QualityPreset) => {
+    if (!car) return; // Do not start countdown until car model is ready
     audio.unlock();
     gameMode = mode;
     applyWeather(w);
@@ -155,14 +154,12 @@ function main(): void {
     hud.setState(gameState, gameMode);
   };
 
-  let wireframeOn = false;
   const toggleWireframe = () => {
+    if (!car) return;
     wireframeOn = !wireframeOn;
     car.setWireframe(wireframeOn);
     hud.setWireframeActive(wireframeOn);
   };
-
-  console.info(`[GT Sedan Rear Audit] Open boundary edges across rear sub-meshes: ${car.rearOpenEdgeCount}`);
 
   const hud = new GameHud(hudRoot, {
     onStart: startRun,
@@ -177,7 +174,7 @@ function main(): void {
     },
     onToggleWireframe: toggleWireframe,
     onCycleCamera: () => {
-      if (gameState === 'title') return;
+      if (gameState === 'title' || !car) return;
       const mode = cameraRig.cycleDrivingMode();
       car.setCockpitVisibility(mode === 'cockpit');
       hud.setCameraLabel(mode);
@@ -204,7 +201,7 @@ function main(): void {
       physics.resetToStart();
       effects.clear();
       cameraRig.setMode('orbit');
-      car.setCockpitVisibility(false);
+      if (car) car.setCockpitVisibility(false);
       props.setStartLight('off');
       hud.setPersonalBest(personalBest);
       hud.setState('title', gameMode);
@@ -214,9 +211,27 @@ function main(): void {
   hud.setPersonalBest(personalBest);
   hud.setState('title', gameMode);
 
+  // Load optimized GLB car model once with progress bar & error handling
+  loadCarModel((pct) => {
+    hud.setLoadingProgress(pct);
+  })
+    .then((loadedCar) => {
+      car = loadedCar;
+      scene.add(car.root);
+      car.bodyGroup.add(cockpit.group);
+      car.setWireframe(wireframeOn);
+      car.update(physics.getTelemetry(), physics.position, 0);
+      hud.setModelReady();
+    })
+    .catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : 'Unable to load car.glb';
+      hud.setLoadingError(msg);
+      console.error('Car model load error:', err);
+    });
+
   // Clean resource disposal on unload
   window.addEventListener('beforeunload', () => {
-    car.dispose();
+    if (car) car.dispose();
     post.dispose();
     atmosphere.dispose();
     road.dispose();
@@ -283,7 +298,7 @@ function main(): void {
         gameState = 'paused';
         hud.setState('paused', gameMode);
       }
-      if (input.cameraPressed) {
+      if (input.cameraPressed && car) {
         const mode = cameraRig.cycleDrivingMode();
         car.setCockpitVisibility(mode === 'cockpit');
         hud.setCameraLabel(mode);
@@ -300,8 +315,8 @@ function main(): void {
       hud.setState('driving', gameMode);
     }
 
-    // Countdown sequence
-    if (gameState === 'countdown') {
+    // Countdown sequence (only runs after car model is ready)
+    if (gameState === 'countdown' && car) {
       countdownTimer -= frameDt;
       const step = Math.ceil(countdownTimer);
       if (step !== lastBeepStep && step >= 1 && step <= 3) {
@@ -320,7 +335,7 @@ function main(): void {
     }
 
     // Physics stepping
-    if (gameState === 'driving' || gameState === 'countdown') {
+    if (car && (gameState === 'driving' || gameState === 'countdown')) {
       accumulator += frameDt;
       while (accumulator >= FIXED_DT) {
         physics.step(FIXED_DT, input, gameState === 'driving');
@@ -361,7 +376,7 @@ function main(): void {
           }
         }
 
-        // Finish line!
+        // Finish line
         if (physics.s >= track.totalLength) {
           if (gameMode === 'stage') {
             sectorTimes[2] = stageTime;
@@ -382,7 +397,6 @@ function main(): void {
             hud.setState('finished', gameMode);
             hud.showFinishCard(record, isNewPb, personalBest);
           } else {
-            // In Scenic Tourer loop softly back with a toast
             hud.showSplitToast('SUMMIT REACHED! PRESS R OR ESC', 'fast');
             physics.resetToStart();
           }
@@ -393,7 +407,9 @@ function main(): void {
     const tel = physics.getTelemetry();
 
     // Update 3D car, cockpit, particles, camera, atmosphere, props, river
-    car.update(tel, physics.position, elapsedClock);
+    if (car) {
+      car.update(tel, physics.position, elapsedClock);
+    }
     cockpit.update(tel, frameDt, weather, cameraRig.mode === 'cockpit' && gameState !== 'title');
     effects.update(frameDt, physics.position, tel, weather);
     cameraRig.update(frameDt, physics.position, tel, elapsedClock);

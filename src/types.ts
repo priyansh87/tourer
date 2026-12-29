@@ -53,6 +53,7 @@ export interface VehicleTelemetry {
   boostPsi: number; // 0..18
   maxBoostPsi: number;
   steerAngle: number; // radians, + left
+  wheelSpin: number; // radians, accumulated roll angle (speed / radius)
   slipAngle: number; // radians
   slipIntensity: number; // 0..1
   drifting: boolean;

@@ -4,7 +4,15 @@ import type { InputState, SurfaceType, VehicleTelemetry, WeatherPreset } from '.
 
 const GEAR_RATIOS = [0, 3.82, 2.36, 1.68, 1.31, 1.0, 0.79];
 const FINAL_DRIVE = 3.26;
-const WHEEL_RADIUS = 0.34;
+export const VEHICLE_SPECS = {
+  wheelRadius: 0.371,
+  wheelbase: 2.847,
+  frontTrack: 1.696,
+  rearTrack: 1.684,
+  frontAxleZ: 1.452,
+  rearAxleZ: -1.395,
+} as const;
+const WHEEL_RADIUS = VEHICLE_SPECS.wheelRadius;
 const MASS = 1480; // kg
 const REDLINE_RPM = 7400;
 const IDLE_RPM = 900;
@@ -300,8 +308,8 @@ export class VehiclePhysics {
     const fLatDesired = -vLat * MASS * cornerStiff * Math.min(1, speedMs / 5.0 + 0.15);
     const fLat = Math.max(-maxTireForce * 0.96, Math.min(maxTireForce * 0.96, fLatDesired));
 
-    // Yaw dynamics: intuitive turning + lively tail-out rotation on handbrake/boost
-    const turnGain = 2.65 * (0.68 + 0.32 * grip);
+    // Yaw dynamics scaled to true DB12 wheelbase (2.847 m)
+    const turnGain = 2.65 * (2.55 / VEHICLE_SPECS.wheelbase) * (0.68 + 0.32 * grip);
     const targetYawRate =
       (vLong >= -0.5 ? 1 : -1) *
       this.steerAngle *
@@ -433,6 +441,7 @@ export class VehiclePhysics {
       boostPsi: this.boostPsi,
       maxBoostPsi: MAX_BOOST_PSI,
       steerAngle: this.steerAngle,
+      wheelSpin: this.wheelSpin,
       slipAngle: this.slipAngle,
       slipIntensity: this.slipIntensity,
       drifting: this.drifting,

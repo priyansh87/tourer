@@ -96,6 +96,12 @@ export class GameHud {
   private boostVal!: HTMLElement;
 
   private pbLine!: HTMLElement;
+  private loadingEl!: HTMLElement;
+  private loadingLabel!: HTMLElement;
+  private loadingPct!: HTMLElement;
+  private loadingFill!: HTMLElement;
+  private driveCta!: HTMLButtonElement;
+  private modelReady = false;
 
   constructor(root: HTMLElement, cb: HudCallbacks) {
     this.root = root;
@@ -110,7 +116,7 @@ export class GameHud {
         <div class="title-header">
           <div class="title-eyebrow">HIMACHAL SPECIAL STAGE · SS1</div>
           <div class="title-logo">MANALI<br/>TOURER</div>
-          <div class="title-sub">Solang Hairpins · 2.2 km · Racing Green GT Sedan</div>
+          <div class="title-sub">Solang Hairpins · 2.2 km · 2024 Aston Martin DB12</div>
         </div>
 
         <div class="title-controls-panel">
@@ -146,7 +152,25 @@ export class GameHud {
             </div>
           </div>
 
-          <button class="drive-cta" id="drive-cta">DRIVE STAGE →</button>
+          <div class="model-loading" id="model-loading">
+            <div class="loading-row">
+              <span id="loading-label">Loading car model…</span>
+              <span id="loading-pct">0%</span>
+            </div>
+            <div class="loading-track">
+              <div class="loading-fill" id="loading-fill"></div>
+            </div>
+          </div>
+
+          <button class="drive-cta" id="drive-cta" disabled>LOADING…</button>
+        </div>
+
+        <div class="credits-line">
+          Car model: &ldquo;2024 Aston Martin DB12&rdquo; by
+          <a href="https://sketchfab.com/ddiaz-design" target="_blank" rel="noreferrer">Ddiaz Design</a>
+          (<a href="https://sketchfab.com/3d-models/2024-aston-martin-db12-8c4ca9512b5344b394df814642be2f3d" target="_blank" rel="noreferrer">Sketchfab</a>,
+          <a href="http://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank" rel="noreferrer">CC BY-NC-SA 4.0</a>)
+          — Modified for Manali Tourer. Non-commercial fan project, not affiliated with or endorsed by Aston Martin.
         </div>
 
         <div class="title-bottom-row">
@@ -286,6 +310,11 @@ export class GameHud {
     this.boostFill = this.root.querySelector('#boost-fill')!;
     this.boostVal = this.root.querySelector('#boost-val')!;
     this.pbLine = this.root.querySelector('#pb-val')!;
+    this.loadingEl = this.root.querySelector('#model-loading')!;
+    this.loadingLabel = this.root.querySelector('#loading-label')!;
+    this.loadingPct = this.root.querySelector('#loading-pct')!;
+    this.loadingFill = this.root.querySelector('#loading-fill')!;
+    this.driveCta = this.root.querySelector('#drive-cta')!;
 
     // Wire mode pills
     this.root.querySelectorAll('#mode-pills .pill-btn').forEach((btn) => {
@@ -293,8 +322,11 @@ export class GameHud {
         this.mode = (btn as HTMLElement).dataset.mode as GameMode;
         this.root.querySelectorAll('#mode-pills .pill-btn').forEach((b) => b.classList.remove('active'));
         btn.classList.add('active');
-        this.root.querySelector('#drive-cta')!.textContent =
-          this.mode === 'stage' ? 'DRIVE STAGE →' : 'FREE DRIVE →';
+        this.root.querySelector('#drive-cta')!.textContent = !this.modelReady
+          ? 'LOADING…'
+          : this.mode === 'stage'
+            ? 'DRIVE STAGE →'
+            : 'FREE DRIVE →';
       });
     });
 
@@ -330,7 +362,8 @@ export class GameHud {
       });
     });
 
-    this.root.querySelector('#drive-cta')!.addEventListener('click', () => {
+    this.driveCta.addEventListener('click', () => {
+      if (!this.modelReady) return;
       this.cb.onStart(this.mode, this.weather, this.quality);
     });
 
@@ -368,6 +401,28 @@ export class GameHud {
   setWireframeActive(enabled: boolean): void {
     const btn = this.root.querySelector('#wireframe-btn');
     if (btn) btn.classList.toggle('active', enabled);
+  }
+
+  setLoadingProgress(percent: number): void {
+    const p = Math.max(0, Math.min(100, percent));
+    this.loadingPct.textContent = `${p}%`;
+    this.loadingFill.style.width = `${p}%`;
+  }
+
+  setModelReady(): void {
+    this.modelReady = true;
+    this.loadingEl.classList.add('hidden');
+    this.driveCta.disabled = false;
+    this.driveCta.textContent = this.mode === 'stage' ? 'DRIVE STAGE →' : 'FREE DRIVE →';
+  }
+
+  setLoadingError(message: string): void {
+    this.modelReady = false;
+    this.loadingEl.classList.add('error');
+    this.loadingLabel.textContent = `Load failed: ${message}`;
+    this.loadingPct.textContent = 'ERR';
+    this.driveCta.disabled = true;
+    this.driveCta.textContent = 'MODEL ERROR';
   }
 
   setPersonalBest(pb: StageRecord | null): void {
