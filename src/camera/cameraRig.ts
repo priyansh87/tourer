@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { CameraMode, VehicleTelemetry } from '../types';
 import { damp, dampFactor } from '../utils/math';
+import { CAR_CATALOG, type CarSpec } from '../vehicle/carCatalog';
 
 export type OrbitView = 'auto' | 'side' | 'rear' | 'rear34' | 'front' | 'top';
 
@@ -39,7 +40,8 @@ export class CameraRig {
   }
 
   cycleDrivingMode(): CameraMode {
-    if (this.mode === 'chase') this.mode = 'driver';
+    if (this.mode === 'chase') this.mode = 'close';
+    else if (this.mode === 'close') this.mode = 'driver';
     else if (this.mode === 'driver') this.mode = 'dashcam';
     else if (this.mode === 'dashcam') this.mode = 'hood';
     else this.mode = 'chase';
@@ -110,7 +112,8 @@ export class CameraRig {
     carHeave: number,
     tel: VehicleTelemetry,
     time: number,
-    bodyGroup: THREE.Object3D | null = null
+    bodyGroup: THREE.Object3D | null = null,
+    carSpec: CarSpec = CAR_CATALOG.db12
   ): void {
     this.fwd.set(0, 0, 1).applyQuaternion(carQuat);
     this.left.set(1, 0, 0).applyQuaternion(carQuat);
@@ -183,20 +186,20 @@ export class CameraRig {
     }
 
     if (this.mode === 'driver') {
-      // LHD Aston Martin DB12 driver head position inside the GLB interior
       const swayX = Math.max(-0.045, Math.min(0.045, -tel.roll * 0.55));
       const bump = this.shake * 0.025 * Math.sin(time * 42);
+      const [dx, dy, dz] = carSpec.driverCam;
       if (bodyGroup) {
-        this.localPos.set(0.386 + swayX, 1.065 + bump, -0.34);
-        this.localLook.set(0.386 + tel.slipAngle * 3.2, 0.96, 18.0);
+        this.localPos.set(dx + swayX, dy + bump, dz);
+        this.localLook.set(dx + tel.slipAngle * 3.2, dy - 0.105, 18.0);
         this.desiredPos.copy(this.localPos).applyMatrix4(bodyGroup.matrixWorld);
         this.desiredLook.copy(this.localLook).applyMatrix4(bodyGroup.matrixWorld);
       } else {
         this.desiredPos
           .copy(carPos)
-          .addScaledVector(this.left, 0.386 + swayX)
-          .addScaledVector(this.fwd, -0.34)
-          .addScaledVector(this.carUp, 1.065 + carHeave + bump);
+          .addScaledVector(this.left, dx + swayX)
+          .addScaledVector(this.fwd, dz)
+          .addScaledVector(this.carUp, dy + carHeave + bump);
         this.desiredLook
           .copy(this.desiredPos)
           .addScaledVector(this.fwd, 18.34)
@@ -212,18 +215,18 @@ export class CameraRig {
     }
 
     if (this.mode === 'dashcam') {
-      // Mounted inside behind the center of the front windscreen looking forward
       const bump = this.shake * 0.02 * Math.sin(time * 42);
+      const [cx, cy, cz] = carSpec.dashcam;
       if (bodyGroup) {
-        this.localPos.set(0.0, 1.11 + bump * 0.5, 0.36);
-        this.localLook.set(0.0, 0.92, 24.0);
+        this.localPos.set(cx, cy + bump * 0.5, cz);
+        this.localLook.set(cx, cy - 0.19, 24.0);
         this.desiredPos.copy(this.localPos).applyMatrix4(bodyGroup.matrixWorld);
         this.desiredLook.copy(this.localLook).applyMatrix4(bodyGroup.matrixWorld);
       } else {
         this.desiredPos
           .copy(carPos)
-          .addScaledVector(this.fwd, 0.36)
-          .addScaledVector(this.carUp, 1.11 + carHeave + bump * 0.5);
+          .addScaledVector(this.fwd, cz)
+          .addScaledVector(this.carUp, cy + carHeave + bump * 0.5);
         this.desiredLook
           .copy(this.desiredPos)
           .addScaledVector(this.fwd, 23.64)
@@ -254,6 +257,59 @@ export class CameraRig {
       const targetFov = 68 + Math.min(14, tel.speedKmh * 0.075);
       this.camera.fov = damp(this.camera.fov, targetFov, 8, dt);
       this.camera.updateProjectionMatrix();
+      return;
+    }
+
+    // Close low chase camera matching reference framing (rear bumper/wing prominent, road & rails framed)
+    if (this.mode === 'close') {
+      const speedFactor = Math.min(1, tel.speedMs / 55);
+      const camDist = 4.35 + speedFactor * 0.55;
+      const camHeight = 1.56 + speedFactor * 0.10;
+      const driftShift = Math.max(-0.75, Math.min(0.75, -tel.slipAngle * 0.85));
+
+      this.desiredPos
+        .copy(carPos)
+        .addScaledVector(this.fwdFlat, -camDist)
+        .addScaledVector(this.leftFlat, driftShift)
+        .addScaledVector(this.worldUp, camHeight - this.fwd.y * 1.35);
+
+      this.desiredLook
+        .copy(carPos)
+        .addScaledVector(this.fwdFlat, 16.0)
+        .addScaledVector(this.worldUp, 1.26 + this.fwd.y * 9.5);
+
+      if (!this.initialized) {
+        this.smoothPos.copy(this.desiredPos);
+        this.smoothLook.copy(this.desiredLook);
+        this.initialized = true;
+      } else {
+        this.smoothPos.lerp(this.desiredPos, dampFactor(14.5, dt));
+        this.smoothLook.lerp(this.desiredLook, dampFactor(18.0, dt));
+      }
+
+      const gravelAmp = tel.surface === 'gravel_shoulder' ? 0.015 * speedFactor : 0;
+      const shakeAmp = this.shake * 0.11 + gravelAmp;
+      if (shakeAmp > 0) {
+        this.camera.position.set(
+          this.smoothPos.x + Math.sin(time * 31) * shakeAmp,
+          this.smoothPos.y + Math.cos(time * 43) * shakeAmp * 0.65,
+          this.smoothPos.z + Math.sin(time * 27 + 1.1) * shakeAmp
+        );
+      } else {
+        this.camera.position.copy(this.smoothPos);
+      }
+      this.camera.lookAt(this.smoothLook);
+
+      const boostFrac =
+        tel.maxBoostPsi > 0 && Number.isFinite(tel.boostPsi)
+          ? Math.max(0, Math.min(1, tel.boostPsi / tel.maxBoostPsi))
+          : 0;
+      const targetFov = 54 + speedFactor * 10 + boostFrac * 2.5;
+      if (Number.isFinite(targetFov)) {
+        const currentFov = Number.isFinite(this.camera.fov) ? this.camera.fov : 54;
+        this.camera.fov = damp(currentFov, targetFov, 7, dt);
+        this.camera.updateProjectionMatrix();
+      }
       return;
     }
 
@@ -298,8 +354,15 @@ export class CameraRig {
     }
     this.camera.lookAt(this.smoothLook);
 
-    const targetFov = 62 + speedFactor * 15 + (tel.boostPsi / tel.maxBoostPsi) * 3;
-    this.camera.fov = damp(this.camera.fov, targetFov, 6, dt);
-    this.camera.updateProjectionMatrix();
+    const boostFrac =
+      tel.maxBoostPsi > 0 && Number.isFinite(tel.boostPsi)
+        ? Math.max(0, Math.min(1, tel.boostPsi / tel.maxBoostPsi))
+        : 0;
+    const targetFov = 62 + speedFactor * 15 + boostFrac * 3;
+    if (Number.isFinite(targetFov)) {
+      const currentFov = Number.isFinite(this.camera.fov) ? this.camera.fov : 62;
+      this.camera.fov = damp(currentFov, targetFov, 6, dt);
+      this.camera.updateProjectionMatrix();
+    }
   }
 }

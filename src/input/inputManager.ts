@@ -1,12 +1,13 @@
 import type { InputState } from '../types';
-import { damp } from '../utils/math';
+import { DRIVING_TUNING } from '../vehicle/drivingTuning';
 
 const EMPTY_PADS: ReadonlyArray<Gamepad | null> = [];
 
 export class InputManager {
   private readonly keys = new Set<string>();
   private readonly pressed = new Set<string>();
-  private smoothSteer = 0;
+  private prevPadCamera = false;
+  private prevPadReset = false;
   private readonly state: InputState = {
     throttle: 0,
     brake: 0,
@@ -19,6 +20,7 @@ export class InputManager {
     mutePressed: false,
     pausePressed: false,
     debugPressed: false,
+    tcTogglePressed: false,
     usingGamepad: false,
   };
 
@@ -55,22 +57,16 @@ export class InputManager {
     });
   }
 
-  sample(dt: number): InputState {
+  sample(_dt: number): InputState {
     let throttle = this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0;
     let brake = this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0;
     let handbrake = this.keys.has('Space') ? 1 : 0;
     const horn = this.keys.has('KeyH');
 
-    // +1 = LEFT, -1 = RIGHT
+    // +1 = LEFT, -1 = RIGHT (raw keyboard, smoothed once inside VehiclePhysics)
     const leftKey = this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0;
     const rightKey = this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0;
-    const rawKeySteer = leftKey - rightKey;
-
-    const rate = rawKeySteer !== 0 ? 7.5 : 10.5;
-    this.smoothSteer = damp(this.smoothSteer, rawKeySteer, rate, dt);
-    if (Math.abs(this.smoothSteer) < 0.004 && rawKeySteer === 0) this.smoothSteer = 0;
-
-    let steer = this.smoothSteer;
+    let steer = leftKey - rightKey;
     let usingGamepad = false;
 
     let cameraPressed = this.consume('KeyC');
@@ -79,6 +75,7 @@ export class InputManager {
     const mutePressed = this.consume('KeyM');
     const pausePressed = this.consume('Escape');
     const debugPressed = this.consume('KeyP');
+    const tcTogglePressed = this.consume('KeyT');
 
     // Optional Gamepad API analog support (no closure/array allocation)
     const pads = navigator.getGamepads ? navigator.getGamepads() : EMPTY_PADS;
@@ -91,8 +88,10 @@ export class InputManager {
     }
     if (pad) {
       const stickX = pad.axes[0] ?? 0;
-      if (Math.abs(stickX) > 0.09) {
-        steer = -Math.max(-1, Math.min(1, (stickX - Math.sign(stickX) * 0.09) / 0.91));
+      const dz = DRIVING_TUNING.steering.gamepadDeadzone;
+      if (Math.abs(stickX) > dz) {
+        const lin = Math.max(0, Math.min(1, (Math.abs(stickX) - dz) / (1 - dz)));
+        steer = -Math.sign(stickX) * Math.pow(lin, DRIVING_TUNING.steering.gamepadExpo);
         usingGamepad = true;
       }
       const rt = pad.buttons[7]?.value ?? 0;
@@ -109,8 +108,16 @@ export class InputManager {
         handbrake = 1;
         usingGamepad = true;
       }
-      if (pad.buttons[3]?.pressed) cameraPressed = true;
-      if (pad.buttons[8]?.pressed) resetPressed = true;
+      const camDown = Boolean(pad.buttons[3]?.pressed);
+      if (camDown && !this.prevPadCamera) cameraPressed = true;
+      this.prevPadCamera = camDown;
+
+      const resetDown = Boolean(pad.buttons[8]?.pressed);
+      if (resetDown && !this.prevPadReset) resetPressed = true;
+      this.prevPadReset = resetDown;
+    } else {
+      this.prevPadCamera = false;
+      this.prevPadReset = false;
     }
 
     const out = this.state;
@@ -125,6 +132,7 @@ export class InputManager {
     out.mutePressed = mutePressed;
     out.pausePressed = pausePressed;
     out.debugPressed = debugPressed;
+    out.tcTogglePressed = tcTogglePressed;
     out.usingGamepad = usingGamepad;
     return out;
   }

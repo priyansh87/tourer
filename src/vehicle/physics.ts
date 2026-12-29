@@ -14,6 +14,8 @@ import {
   GAS_STATION_SPAWN,
   isInStationForecourt,
 } from '../world/gasStationConfig';
+import { CAR_CATALOG, type CarSpec } from './carCatalog';
+import { DRIVING_TUNING } from './drivingTuning';
 import { createRapierTrackWorld, type RapierTrackWorld } from './rapierWorld';
 
 let rapierInitPromise: Promise<void> | null = null;
@@ -25,26 +27,18 @@ export function initRapier(): Promise<void> {
   return rapierInitPromise;
 }
 
-const GEAR_RATIOS = [0, 3.58, 2.46, 1.84, 1.44, 1.18, 0.96];
-const FINAL_DRIVE = 3.42;
-
 export const VEHICLE_SPECS = {
-  wheelRadius: 0.371,
-  wheelbase: 2.847,
-  frontTrack: 1.696,
-  rearTrack: 1.684,
-  frontAxleZ: 1.452,
-  rearAxleZ: -1.395,
+  wheelRadius: CAR_CATALOG.db12.wheelRadius,
+  wheelbase: CAR_CATALOG.db12.wheelbase,
+  frontTrack: CAR_CATALOG.db12.frontTrack,
+  rearTrack: CAR_CATALOG.db12.rearTrack,
+  frontAxleZ: CAR_CATALOG.db12.frontAxleZ,
+  rearAxleZ: CAR_CATALOG.db12.rearAxleZ,
 } as const;
 
-const WHEEL_RADIUS = VEHICLE_SPECS.wheelRadius;
-const MASS = 1480; // kg
-const REDLINE_RPM = 7400;
-const IDLE_RPM = 900;
-const MAX_BOOST_PSI = 18.0;
 const DEG2RAD = Math.PI / 180;
-const LOW_SPEED_STEER_RAD = 32 * DEG2RAD; // 32 deg at low speed
-const HIGH_SPEED_STEER_RAD = 8 * DEG2RAD; // ~8 deg at high speed
+const LOW_SPEED_STEER_RAD = DRIVING_TUNING.steering.lowSpeedMaxDeg * DEG2RAD;
+const HIGH_SPEED_STEER_RAD = DRIVING_TUNING.steering.highSpeedMaxDeg * DEG2RAD;
 
 // Rapier vehicle suspension geometry matched to DB12 specs
 const WHEEL_ATTACH_Y = 0.055;
@@ -119,7 +113,7 @@ export class VehiclePhysics {
   private prevSteerAngle = 0;
   private prevVisualSteerAngle = 0;
 
-  rpm = IDLE_RPM;
+  rpm = CAR_CATALOG.db12.idleRpm;
   gear = 1;
   boostPsi = 0;
   steerAngle = 0;
@@ -142,6 +136,10 @@ export class VehiclePhysics {
   offroadWarning = false;
   colliding = false;
   nanGuardTriggered = false;
+  assistsEnabled = true;
+  tcActive = false;
+  absActive = false;
+  launchState: 'idle' | 'armed' | 'launching' = 'idle';
 
   readonly events: PhysicsEvents = {
     blowOff: 0,
@@ -154,8 +152,15 @@ export class VehiclePhysics {
   private smoothedThrottle = 0;
   private smoothedBrake = 0;
   private reverseHoldTimer = 0;
+  private handbrakeLevel = 0;
+  private launchTimer = 0;
+  private launchOscPhase = 0;
+  private absPhase = 0;
+  private readonly wheelLoads: [number, number, number, number] = [0, 0, 0, 0];
+  private readonly wheelForces: [number, number, number, number] = [0, 0, 0, 0];
   private readonly track: TrackSpline;
   private weather: WeatherPreset = 'monsoon';
+  private activeSpec: CarSpec = CAR_CATALOG.db12;
 
   // Rapier world & vehicle controller
   private readonly rapier: RapierTrackWorld;
@@ -179,7 +184,7 @@ export class VehiclePhysics {
     steerInput: 0,
     visualSteerDeg: 0,
     gear: 1,
-    rpm: IDLE_RPM,
+    rpm: CAR_CATALOG.db12.idleRpm,
     boostPsi: 0,
     engineForceN: 0,
     aeroDragN: 0,
@@ -192,16 +197,20 @@ export class VehiclePhysics {
     surface: 'wet_tarmac',
     colliding: false,
     nanGuardTriggered: false,
+    tcEnabled: true,
+    tcActive: false,
+    absActive: false,
+    launchState: 'idle',
   };
 
   private readonly telemetryOut: VehicleTelemetry = {
     speedMs: 0,
     speedKmh: 0,
-    rpm: IDLE_RPM,
-    redlineRpm: REDLINE_RPM,
+    rpm: CAR_CATALOG.db12.idleRpm,
+    redlineRpm: CAR_CATALOG.db12.redlineRpm,
     gear: 1,
     boostPsi: 0,
-    maxBoostPsi: MAX_BOOST_PSI,
+    maxBoostPsi: CAR_CATALOG.db12.maxBoostPsi,
     steerAngle: 0,
     visualSteerAngle: 0,
     steerInput: 0,
@@ -214,6 +223,10 @@ export class VehiclePhysics {
     braking: false,
     headlightsOn: true,
     backfireIntensity: 0,
+    tcEnabled: true,
+    tcActive: false,
+    absActive: false,
+    launchState: 'idle',
     s: 0,
     progress: 0,
     lateralOffset: 0,
@@ -222,6 +235,8 @@ export class VehiclePhysics {
     roll: 0,
     heave: 0,
     offroadWarning: false,
+    zone: 'forest',
+    inTunnel: false,
   };
 
   constructor(track: TrackSpline) {
@@ -238,7 +253,7 @@ export class VehiclePhysics {
 
     const colDesc = RAPIER.ColliderDesc.cuboid(0.86, 0.28, 2.28)
       .setTranslation(0, 0.16, 0)
-      .setMass(MASS)
+      .setMass(this.activeSpec.mass)
       .setFriction(0.08)
       .setRestitution(0.12);
     this.chassisCollider = this.rapier.world.createCollider(colDesc, this.chassisBody);
@@ -246,14 +261,14 @@ export class VehiclePhysics {
     this.vehicle = this.rapier.world.createVehicleController(this.chassisBody);
     this.vehicle.setIndexForwardAxis = 2; // +Z forward, +Y up
 
-    const frontHalf = VEHICLE_SPECS.frontTrack * 0.5;
-    const rearHalf = VEHICLE_SPECS.rearTrack * 0.5;
+    const frontHalf = this.activeSpec.frontTrack * 0.5;
+    const rearHalf = this.activeSpec.rearTrack * 0.5;
     const wheelXs = [frontHalf, -frontHalf, rearHalf, -rearHalf];
     const wheelZs = [
-      VEHICLE_SPECS.frontAxleZ,
-      VEHICLE_SPECS.frontAxleZ,
-      VEHICLE_SPECS.rearAxleZ,
-      VEHICLE_SPECS.rearAxleZ,
+      this.activeSpec.frontAxleZ,
+      this.activeSpec.frontAxleZ,
+      this.activeSpec.rearAxleZ,
+      this.activeSpec.rearAxleZ,
     ];
     const downDir = { x: 0, y: -1, z: 0 };
     const axleDir = { x: -1, y: 0, z: 0 };
@@ -264,18 +279,45 @@ export class VehiclePhysics {
         downDir,
         axleDir,
         SUSP_REST_LEN,
-        WHEEL_RADIUS
+        this.activeSpec.wheelRadius
       );
       this.vehicle.setWheelSuspensionStiffness(i, 36);
       this.vehicle.setWheelSuspensionCompression(i, 4.2);
       this.vehicle.setWheelSuspensionRelaxation(i, 5.0);
       this.vehicle.setWheelMaxSuspensionTravel(i, 0.22);
       this.vehicle.setWheelMaxSuspensionForce(i, 26000);
-      this.vehicle.setWheelFrictionSlip(i, i < 2 ? 2.5 : 2.35);
-      this.vehicle.setWheelSideFrictionStiffness(i, 1.35);
+      this.vehicle.setWheelFrictionSlip(
+        i,
+        i < 2
+          ? DRIVING_TUNING.stability.frontFrictionSlip
+          : DRIVING_TUNING.stability.rearFrictionSlip
+      );
+      this.vehicle.setWheelSideFrictionStiffness(
+        i,
+        DRIVING_TUNING.stability.sideFrictionStiffness
+      );
     }
 
     this.resetToStart();
+  }
+
+  setCarSpec(spec: CarSpec): void {
+    this.activeSpec = spec;
+    this.chassisCollider.setMass(spec.mass);
+    const frontHalf = spec.frontTrack * 0.5;
+    const rearHalf = spec.rearTrack * 0.5;
+    const wheelXs = [frontHalf, -frontHalf, rearHalf, -rearHalf];
+    const wheelZs = [spec.frontAxleZ, spec.frontAxleZ, spec.rearAxleZ, spec.rearAxleZ];
+    for (let i = 0; i < 4; i++) {
+      this.vehicle.setWheelChassisConnectionPointCs(i, {
+        x: wheelXs[i],
+        y: WHEEL_ATTACH_Y,
+        z: wheelZs[i],
+      });
+      this.vehicle.setWheelRadius(i, spec.wheelRadius);
+    }
+    this.rpm = spec.idleRpm;
+    this.boostPsi = 0;
   }
 
   private capturePreviousState(): void {
@@ -294,6 +336,8 @@ export class VehiclePhysics {
   }
 
   private teleportBody(x: number, groundY: number, z: number, yaw: number): void {
+    const qNear = this.track.queryTrack(x, z, this.weather, this.sampleIndex);
+    this.rapier.updateChunks(qNear.s);
     this.tmpQuat.setFromAxisAngle(this.tmpAxis.set(0, 1, 0), yaw);
     this.tmpVec.x = x;
     this.tmpVec.y = groundY + CHASSIS_COM_Y;
@@ -355,7 +399,7 @@ export class VehiclePhysics {
       GAS_STATION_SPAWN.yaw
     );
     this.wheelSpin = 0;
-    this.rpm = IDLE_RPM;
+    this.rpm = this.activeSpec.idleRpm;
     this.gear = 1;
     this.boostPsi = 0;
     this.steerAngle = 0;
@@ -379,6 +423,13 @@ export class VehiclePhysics {
     this.smoothedThrottle = 0;
     this.smoothedBrake = 0;
     this.reverseHoldTimer = 0;
+    this.handbrakeLevel = 0;
+    this.launchState = 'idle';
+    this.launchTimer = 0;
+    this.launchOscPhase = 0;
+    this.absPhase = 0;
+    this.tcActive = false;
+    this.absActive = false;
 
     const q = this.track.queryTrack(
       this.position.x,
@@ -410,7 +461,7 @@ export class VehiclePhysics {
     this.drifting = false;
     this.driftDistanceM = 0;
     this.gear = 1;
-    this.rpm = IDLE_RPM;
+    this.rpm = this.activeSpec.idleRpm;
     this.boostPsi = 0;
     this.lateralOffset = 0;
     this.offroadWarning = false;
@@ -419,6 +470,13 @@ export class VehiclePhysics {
     this.smoothedThrottle = 0;
     this.smoothedBrake = 0;
     this.reverseHoldTimer = 0;
+    this.handbrakeLevel = 0;
+    this.launchState = 'idle';
+    this.launchTimer = 0;
+    this.launchOscPhase = 0;
+    this.absPhase = 0;
+    this.tcActive = false;
+    this.absActive = false;
     this.syncPreviousState();
   }
 
@@ -456,6 +514,7 @@ export class VehiclePhysics {
     this.sampleIndex = q.sampleIndex;
     this.s = q.s;
     this.lateralOffset = q.lateralOffset;
+    this.rapier.updateChunks(this.s);
     const inStation = isInStationForecourt(tBefore.x, tBefore.z);
     if (inStation) {
       this.surface =
@@ -472,20 +531,28 @@ export class VehiclePhysics {
 
     if (!allowDriving) {
       // Hold car planted with parking brake while allowing idle revving & wheel steering preview
-      const revTarget = IDLE_RPM + input.throttle * 4200;
+      const revTarget = this.activeSpec.idleRpm + input.throttle * 4200;
       this.rpm = damp(this.rpm, revTarget, 9, dt);
-      this.boostPsi = damp(this.boostPsi, input.throttle * 5.5, 4, dt);
-      this.visualSteerAngle = damp(this.visualSteerAngle, input.steer * LOW_SPEED_STEER_RAD, 14.0, dt);
-      this.steerAngle = this.visualSteerAngle;
-      this.smoothedSteerInput = damp(this.smoothedSteerInput, input.steer, 12.0, dt);
+      this.boostPsi =
+        this.activeSpec.maxBoostPsi > 0
+          ? damp(this.boostPsi, input.throttle * 5.5, 4, dt)
+          : 0;
+      this.steerAngle = damp(this.steerAngle, input.steer * LOW_SPEED_STEER_RAD, 10.0, dt);
+      this.visualSteerAngle = this.steerAngle;
+      this.smoothedSteerInput = damp(
+        this.smoothedSteerInput,
+        input.steer,
+        DRIVING_TUNING.steering.interiorWheelK,
+        dt
+      );
       this.displaySpeedKmh = damp(this.displaySpeedKmh, 0, 14.0, dt);
       if (this.displaySpeedKmh < 0.15) this.displaySpeedKmh = 0;
 
-      this.vehicle.setWheelSteering(0, this.visualSteerAngle);
-      this.vehicle.setWheelSteering(1, this.visualSteerAngle);
+      this.vehicle.setWheelSteering(0, this.steerAngle);
+      this.vehicle.setWheelSteering(1, this.steerAngle);
       for (let i = 0; i < 4; i++) {
         this.vehicle.setWheelEngineForce(i, 0);
-        this.vehicle.setWheelBrake(i, 140);
+        this.vehicle.setWheelBrake(i, DRIVING_TUNING.braking.parkBrake);
       }
 
       this.chassisBody.resetForces(true);
@@ -508,6 +575,9 @@ export class VehiclePhysics {
         this.wheelOffsetsY[i] = Math.max(-0.14, Math.min(0.14, offset));
       }
 
+      this.tcActive = false;
+      this.absActive = false;
+      this.launchState = 'idle';
       this.braking = input.brake > 0.1 || input.handbrake > 0.1;
       const dbg = this.debugStats;
       dbg.throttle = input.throttle;
@@ -528,24 +598,64 @@ export class VehiclePhysics {
       dbg.surface = this.surface;
       dbg.colliding = false;
       dbg.nanGuardTriggered = this.nanGuardTriggered;
+      dbg.tcEnabled = this.assistsEnabled;
+      dbg.tcActive = false;
+      dbg.absActive = false;
+      dbg.launchState = 'idle';
       return;
     }
 
-    // Speed-sensitive steering: 32 deg at low speed -> ~8 deg at high speed, smoothed
-    const speedNorm = Math.max(0, Math.min(1, (Math.abs(vLong) - 2.5) / 52.0));
+    const stCfg = DRIVING_TUNING.steering;
+    const stabCfg = DRIVING_TUNING.stability;
+    const brkCfg = DRIVING_TUNING.braking;
+    const lcCfg = DRIVING_TUNING.launchControl;
+    const tcCfg = DRIVING_TUNING.tractionControl;
+    const dtCfg = DRIVING_TUNING.drivetrain;
+    const dragCfg = DRIVING_TUNING.drag;
+    const spec = this.activeSpec;
+
+    this.tcActive = false;
+    this.absActive = false;
+
+    // Speed-sensitive steering: 26 deg low speed -> 6.4 deg high speed (single smooth in physics)
+    const speedNorm = Math.max(
+      0,
+      Math.min(1, (Math.abs(vLong) - stCfg.speedCurveMinMs) / stCfg.speedCurveSpanMs)
+    );
     const smoothT = speedNorm * speedNorm * (3 - 2 * speedNorm);
     const maxSteerRad =
       LOW_SPEED_STEER_RAD + (HIGH_SPEED_STEER_RAD - LOW_SPEED_STEER_RAD) * smoothT;
     const steerTarget = input.steer * maxSteerRad;
-    const steerRate = Math.abs(steerTarget) > Math.abs(this.steerAngle) ? 11.5 : 14.0;
+    let steerRate: number;
+    if (input.usingGamepad) {
+      steerRate =
+        Math.abs(steerTarget) > Math.abs(this.steerAngle)
+          ? stCfg.gamepadTurnInK
+          : stCfg.gamepadReturnK;
+    } else if (
+      steerTarget !== 0 &&
+      this.steerAngle !== 0 &&
+      Math.sign(steerTarget) !== Math.sign(this.steerAngle)
+    ) {
+      steerRate = stCfg.keyboardCounterSteerK;
+    } else if (Math.abs(steerTarget) < Math.abs(this.steerAngle)) {
+      steerRate = stCfg.keyboardReturnK;
+    } else {
+      steerRate = stCfg.keyboardTurnInK;
+    }
     this.steerAngle = damp(this.steerAngle, steerTarget, steerRate, dt);
-    this.visualSteerAngle = damp(this.visualSteerAngle, steerTarget, 14.0, dt);
-    this.smoothedSteerInput = damp(this.smoothedSteerInput, input.steer, 12.0, dt);
+    if (Math.abs(this.steerAngle) < 0.0005 && steerTarget === 0) this.steerAngle = 0;
+    // Visual front wheels strictly follow the physics steering angle
+    this.visualSteerAngle = this.steerAngle;
+    const wheelNorm =
+      maxSteerRad > 1e-4 ? Math.max(-1, Math.min(1, this.steerAngle / maxSteerRad)) : 0;
+    this.smoothedSteerInput = damp(this.smoothedSteerInput, wheelNorm, stCfg.interiorWheelK, dt);
 
-    // Reverse / Forward gear selection with clean stop-before-reverse hysteresis
+    // Reverse / Forward gear selection (brake + throttle > 0.5 never engages reverse)
     let rawThrottle = input.throttle;
     let rawBrake = input.brake;
     this.braking = false;
+    const absFwdKmhPre = Math.abs(vLong) * 3.6;
 
     if (this.gear === -1) {
       if (input.throttle > 0.1 && vLong > -0.4) {
@@ -555,9 +665,13 @@ export class VehiclePhysics {
         rawThrottle = input.brake;
         rawBrake = input.throttle;
       }
-    } else if (input.brake > 0.15 && vLong < 0.25) {
+    } else if (
+      input.brake > 0.15 &&
+      input.throttle <= lcCfg.reverseThrottleLockout &&
+      vLong < 0.25
+    ) {
       this.reverseHoldTimer += dt;
-      if (this.reverseHoldTimer >= 0.28) {
+      if (this.reverseHoldTimer >= dtCfg.reverseHoldSec) {
         this.gear = -1;
         this.reverseHoldTimer = 0;
         rawThrottle = input.brake;
@@ -567,105 +681,272 @@ export class VehiclePhysics {
       this.reverseHoldTimer = 0;
     }
 
-    // Smooth pedal ramping so keyboard launches & stops feel progressive and playable
-    const thrRate = rawThrottle > this.smoothedThrottle ? 4.2 : 10.0;
-    this.smoothedThrottle = damp(this.smoothedThrottle, rawThrottle, thrRate, dt);
-    if (this.smoothedThrottle < 0.005 && rawThrottle === 0) this.smoothedThrottle = 0;
+    // Launch Control state machine
+    if (this.gear >= 1 && this.launchState === 'idle') {
+      if (
+        absFwdKmhPre < lcCfg.armMaxSpeedKmh &&
+        input.brake >= lcCfg.armBrakeMin &&
+        input.throttle >= lcCfg.armThrottleMin
+      ) {
+        this.launchState = 'armed';
+        this.launchTimer = 0;
+        this.gear = 1;
+        this.reverseHoldTimer = 0;
+      }
+    } else if (this.launchState === 'armed') {
+      if (
+        this.gear < 1 ||
+        input.throttle < lcCfg.releaseThrottleMin ||
+        absFwdKmhPre >= lcCfg.armMaxSpeedKmh + 2.0
+      ) {
+        this.launchState = 'idle';
+      } else if (input.brake < lcCfg.releaseBrakeMax) {
+        this.launchState = 'launching';
+        this.launchTimer = lcCfg.launchDurationSec;
+      }
+    } else if (this.launchState === 'launching') {
+      this.launchTimer -= dt;
+      if (this.launchTimer <= 0 || input.throttle < 0.15 || input.brake > 0.35) {
+        this.launchState = 'idle';
+        this.launchTimer = 0;
+      }
+    }
 
-    const brkRate = rawBrake > this.smoothedBrake ? 9.0 : 14.0;
+    // Handbrake ramp in (0.15 s) and recovery (0.40 s)
+    if (input.handbrake > 0.2) {
+      this.handbrakeLevel = Math.min(1, this.handbrakeLevel + dt / stabCfg.handbrakeRampInSec);
+    } else {
+      this.handbrakeLevel = Math.max(0, this.handbrakeLevel - dt / stabCfg.handbrakeRecoverSec);
+    }
+
+    // Smooth pedal ramping (faster throttle ramp k=8 during launch)
+    const launchArmed = this.launchState === 'armed';
+    const throttleRampUpK =
+      this.launchState === 'launching' ? lcCfg.launchThrottleRampK : lcCfg.normalThrottleRampK;
+    if (launchArmed) {
+      this.smoothedThrottle = 0;
+    } else {
+      const thrRate = rawThrottle > this.smoothedThrottle ? throttleRampUpK : lcCfg.throttleReleaseK;
+      this.smoothedThrottle = damp(this.smoothedThrottle, rawThrottle, thrRate, dt);
+      if (this.smoothedThrottle < 0.005 && rawThrottle === 0) this.smoothedThrottle = 0;
+    }
+
+    const brkRate = rawBrake > this.smoothedBrake ? brkCfg.applyK : brkCfg.releaseK;
     this.smoothedBrake = damp(this.smoothedBrake, rawBrake, brkRate, dt);
     if (this.smoothedBrake < 0.005 && rawBrake === 0) this.smoothedBrake = 0;
 
     const throttle = this.smoothedThrottle;
     const brakeForceInput = this.smoothedBrake;
-    if (brakeForceInput > 0.08 || input.handbrake > 0.1) {
+    if (brakeForceInput > 0.08 || this.handbrakeLevel > 0.1 || launchArmed) {
       this.braking = true;
     }
 
     // 6-speed gearbox & instantaneous wheel-RPM automatic shifting
-    const prevRatio = this.gear === -1 ? -3.45 : GEAR_RATIOS[Math.max(1, this.gear)];
-    const wheelRpm = Math.abs(vLong / WHEEL_RADIUS) * (60 / (Math.PI * 2));
-    const wheelEngineRpm = wheelRpm * Math.abs(prevRatio) * FINAL_DRIVE;
+    const prevRatio = this.gear === -1 ? dtCfg.reverseRatio : spec.gearRatios[Math.max(1, this.gear)];
+    const wheelRpm = Math.abs(vLong / spec.wheelRadius) * (60 / (Math.PI * 2));
+    const wheelEngineRpm = wheelRpm * Math.abs(prevRatio) * spec.finalDrive;
 
-    if (this.gear >= 1 && this.shiftCooldown <= 0) {
-      if (this.gear < 6 && wheelEngineRpm >= REDLINE_RPM - 250 && vLong > 4) {
-        const oldGearRatio = GEAR_RATIOS[this.gear];
+    if (!launchArmed && this.gear >= 1 && this.shiftCooldown <= 0) {
+      if (this.gear < 6 && wheelEngineRpm >= spec.redlineRpm - 250 && vLong > 4) {
+        const oldGearRatio = spec.gearRatios[this.gear];
         this.gear++;
-        this.shiftCooldown = 0.22;
+        this.shiftCooldown = dtCfg.shiftCooldownSec;
         this.events.upshift = true;
-        if (this.boostPsi > 6) {
-          this.events.blowOff = Math.min(1, this.boostPsi / MAX_BOOST_PSI);
+        if (spec.maxBoostPsi > 0 && this.boostPsi > 6) {
+          this.events.blowOff = Math.min(1, this.boostPsi / spec.maxBoostPsi);
           this.backfireIntensity = 0.85 + Math.random() * 0.15;
         }
-        this.rpm = Math.max(3600, wheelEngineRpm * (GEAR_RATIOS[this.gear] / oldGearRatio));
-      } else if (this.gear > 1 && wheelEngineRpm < 2600) {
+        this.rpm = Math.max(3600, wheelEngineRpm * (spec.gearRatios[this.gear] / oldGearRatio));
+      } else if (this.gear > 1 && wheelEngineRpm < spec.downshiftRpm) {
         this.gear--;
-        this.shiftCooldown = 0.22;
+        this.shiftCooldown = dtCfg.shiftCooldownSec;
       }
     }
 
-    const activeRatio = this.gear === -1 ? -3.45 : GEAR_RATIOS[Math.max(1, this.gear)];
-    const targetEngineRpm = Math.max(
-      IDLE_RPM,
-      Math.min(REDLINE_RPM + 120, wheelRpm * Math.abs(activeRatio) * FINAL_DRIVE + throttle * 450)
-    );
-    this.rpm = damp(this.rpm, targetEngineRpm, 18, dt);
+    const activeRatio = this.gear === -1 ? dtCfg.reverseRatio : spec.gearRatios[Math.max(1, this.gear)];
+    if (launchArmed) {
+      this.launchOscPhase += dt;
+      const targetLaunchRpm = spec.launchRpm + Math.sin(this.launchOscPhase * 42) * 55;
+      this.rpm = damp(this.rpm, targetLaunchRpm, 14, dt);
+    } else {
+      const targetEngineRpm = Math.max(
+        spec.idleRpm,
+        Math.min(
+          spec.redlineRpm + 120,
+          wheelRpm * Math.abs(activeRatio) * spec.finalDrive + throttle * 450
+        )
+      );
+      this.rpm = damp(this.rpm, targetEngineRpm, 18, dt);
+    }
 
-    // Turbo spool & blow-off valve
-    const spoolFactor = Math.max(0, Math.min(1, (this.rpm - 2600) / 3000));
-    const boostTarget = throttle * spoolFactor * MAX_BOOST_PSI;
-    if (this.prevThrottle > 0.55 && throttle < 0.2 && this.boostPsi > 7.5) {
-      this.events.blowOff = Math.min(1, this.boostPsi / MAX_BOOST_PSI);
-      this.backfireIntensity = Math.min(1, 0.45 + (this.boostPsi / MAX_BOOST_PSI) * 0.55);
+    // Turbo spool & blow-off valve (skipped for NA cars like 911 GT3 RS)
+    if (spec.maxBoostPsi > 0) {
+      if (launchArmed) {
+        this.boostPsi = damp(
+          this.boostPsi,
+          spec.maxBoostPsi * lcCfg.launchBoostFraction,
+          4.5,
+          dt
+        );
+      } else {
+        const spoolFactor = Math.max(0, Math.min(1, (this.rpm - 2600) / 3000));
+        const boostTarget = throttle * spoolFactor * spec.maxBoostPsi;
+        if (this.prevThrottle > 0.55 && throttle < 0.2 && this.boostPsi > 7.5) {
+          this.events.blowOff = Math.min(1, this.boostPsi / spec.maxBoostPsi);
+          this.backfireIntensity = Math.min(1, 0.45 + (this.boostPsi / spec.maxBoostPsi) * 0.55);
+        }
+        const spoolSpeed = boostTarget > this.boostPsi ? 2.1 : 8.5;
+        this.boostPsi = damp(this.boostPsi, boostTarget, spoolSpeed, dt);
+      }
+    } else {
+      this.boostPsi = 0;
     }
     this.prevThrottle = throttle;
-    const spoolSpeed = boostTarget > this.boostPsi ? 2.1 : 8.5;
-    this.boostPsi = damp(this.boostPsi, boostTarget, spoolSpeed, dt);
 
-    // Smooth grand-tourer torque curve (still pulls through all 6 gears to ~250 km/h)
-    const rpmNorm = Math.max(0, (this.rpm - IDLE_RPM) / (REDLINE_RPM - IDLE_RPM));
-    const naTorque = 180 + 130 * Math.sin(Math.min(1, rpmNorm * 1.1) * Math.PI * 0.72);
-    const boostTorque = (this.boostPsi / MAX_BOOST_PSI) * 215;
-    const shiftCut = this.shiftCooldown > 0.12 ? 0.35 : 1.0;
-    const revLimiter = this.gear === 6 && this.rpm > REDLINE_RPM ? 0.15 : 1.0;
-    const engineTorque = (naTorque + boostTorque) * throttle * shiftCut * revLimiter;
+    // Smooth grand-tourer / track-weapon torque curve
+    const rpmNorm = Math.max(0, (this.rpm - spec.idleRpm) / (spec.redlineRpm - spec.idleRpm));
+    const naTorque =
+      spec.naTorqueBase + spec.naTorquePeak * Math.sin(Math.min(1, rpmNorm * 1.1) * Math.PI * 0.72);
+    const boostTorque =
+      spec.maxBoostPsi > 0 ? (this.boostPsi / spec.maxBoostPsi) * spec.boostTorqueMax : 0;
+    const shiftCut = this.shiftCooldown > dtCfg.shiftCutRemainingSec ? dtCfg.shiftCutFactor : 1.0;
+    const revLimiter = this.gear === 6 && this.rpm > spec.redlineRpm ? dtCfg.revLimiterFactor : 1.0;
+    const engineTorque = launchArmed ? 0 : (naTorque + boostTorque) * throttle * shiftCut * revLimiter;
 
     const driveSign = this.gear === -1 ? -1 : 1;
     let fEngine =
-      ((engineTorque * Math.abs(activeRatio) * FINAL_DRIVE * 0.92) / WHEEL_RADIUS) * driveSign;
+      ((engineTorque * Math.abs(activeRatio) * spec.finalDrive * dtCfg.drivelineEfficiency) /
+        spec.wheelRadius) *
+      driveSign;
 
-    // Gentle low-gear traction cap so launches are smooth & controllable (~0.60 G)
-    if (fEngine > 9200) fEngine = 9200;
+    // Per-car launch force cap
+    if (fEngine > spec.launchForceCap) fEngine = spec.launchForceCap;
     if (this.gear === -1) {
-      fEngine *= 0.42;
-      if (vLong < -11.0 && fEngine < 0) fEngine = 0;
+      fEngine *= dtCfg.reverseForceScale;
+      if (vLong < -dtCfg.reverseMaxSpeedMs && fEngine < 0) fEngine = 0;
     }
 
-    if (vLong > 68.5 && fEngine > 0) {
-      fEngine *= Math.max(0, Math.min(1, (70.5 - vLong) / 2.0));
+    const [govStart, govEnd] = spec.topSpeedGovernorMs;
+    if (vLong > govStart && fEngine > 0) {
+      fEngine *= Math.max(0, Math.min(1, (govEnd - vLong) / (govEnd - govStart)));
     }
 
-    // Grip & handbrake tuning on Rapier raycast wheels
-    const grip = surfaceGrip(this.surface, this.weather);
-    const handbraking = input.handbrake > 0.2;
-    const frontSlip = 2.55 * grip;
-    const rearSlip = (handbraking ? 0.70 : 2.35) * grip;
-    const sideStiff = 1.45 * grip;
+    // Surface grip & suspension wheel loads
+    const surfGrip = surfaceGrip(this.surface, this.weather);
+    const grip = surfGrip * spec.gripMult;
+    const downforce = spec.downforceCoeff * vLong * vLong;
+    const totalLoad = spec.mass * 9.81 + downforce;
+
+    const s0 = this.vehicle.wheelSuspensionLength(0) ?? SUSP_EQ_LEN;
+    const s1 = this.vehicle.wheelSuspensionLength(1) ?? SUSP_EQ_LEN;
+    const s2 = this.vehicle.wheelSuspensionLength(2) ?? SUSP_EQ_LEN;
+    const s3 = this.vehicle.wheelSuspensionLength(3) ?? SUSP_EQ_LEN;
+    const sLens0 = s0;
+    const sLens1 = s1;
+    const sLens2 = s2;
+    const sLens3 = s3;
+
+    let groundedCount = 0;
+    let loadWeightSum = 0;
+    for (let i = 0; i < 4; i++) {
+      if (this.vehicle.wheelIsInContact(i)) {
+        groundedCount++;
+        const sLen = i === 0 ? sLens0 : i === 1 ? sLens1 : i === 2 ? sLens2 : sLens3;
+        const comp = Math.max(0.01, SUSP_REST_LEN - sLen);
+        this.wheelLoads[i] = comp;
+        loadWeightSum += comp;
+      } else {
+        this.wheelLoads[i] = 0;
+      }
+    }
+    if (loadWeightSum > 1e-4) {
+      const inv = totalLoad / loadWeightSum;
+      for (let i = 0; i < 4; i++) this.wheelLoads[i] *= inv;
+    } else {
+      const quarter = totalLoad * 0.25;
+      for (let i = 0; i < 4; i++) this.wheelLoads[i] = quarter;
+    }
+
+    // Grip & ramped handbrake tuning on Rapier raycast wheels
+    const frontSlip = stabCfg.frontFrictionSlip * grip;
+    const baseRearSlip = stabCfg.rearFrictionSlip * grip;
+    const rearSlip =
+      baseRearSlip + (stabCfg.handbrakeRearSlip * grip - baseRearSlip) * this.handbrakeLevel;
+    const baseSideStiff = stabCfg.sideFrictionStiffness * grip;
+    const rearSideStiff =
+      baseSideStiff +
+      (stabCfg.handbrakeRearSideStiff * grip - baseSideStiff) * this.handbrakeLevel;
 
     this.vehicle.setWheelSteering(0, this.steerAngle);
     this.vehicle.setWheelSteering(1, this.steerAngle);
 
-    // Slight AWD bias (15/15/35/35) keeps RWD power-oversteer feel while launching smoothly
-    this.vehicle.setWheelEngineForce(0, fEngine * 0.15);
-    this.vehicle.setWheelEngineForce(1, fEngine * 0.15);
-    this.vehicle.setWheelEngineForce(2, fEngine * 0.35);
-    this.vehicle.setWheelEngineForce(3, fEngine * 0.35);
+    // Slight AWD bias (15/15/35/35) with Traction Control limiting each wheel to grip * load
+    this.wheelForces[0] = fEngine * dtCfg.driveSplitFrontPerWheel;
+    this.wheelForces[1] = fEngine * dtCfg.driveSplitFrontPerWheel;
+    this.wheelForces[2] = fEngine * dtCfg.driveSplitRearPerWheel;
+    this.wheelForces[3] = fEngine * dtCfg.driveSplitRearPerWheel;
+
+    if (this.assistsEnabled && this.gear >= 1 && fEngine > 0 && !launchArmed) {
+      const launchFrac =
+        this.launchState === 'launching'
+          ? Math.max(0, Math.min(1, this.launchTimer / lcCfg.launchDurationSec))
+          : 0;
+      const tcAllowance =
+        tcCfg.baseGripAllowance +
+        (tcCfg.launchGripAllowance - tcCfg.baseGripAllowance) * launchFrac;
+      const latFactor = Math.cos(Math.min(1.05, Math.abs(this.slipAngle) * tcCfg.cornerSlipScale));
+      for (let i = 0; i < 4; i++) {
+        const maxWheelF = grip * tcAllowance * latFactor * this.wheelLoads[i];
+        if (this.wheelForces[i] > maxWheelF) {
+          this.wheelForces[i] = maxWheelF;
+          this.tcActive = true;
+        }
+      }
+      fEngine =
+        this.wheelForces[0] + this.wheelForces[1] + this.wheelForces[2] + this.wheelForces[3];
+    }
+
+    for (let i = 0; i < 4; i++) {
+      this.vehicle.setWheelEngineForce(i, this.wheelForces[i]);
+    }
+
+    // Grip-scaled CoM braking force + simple ABS pulse to prevent lockup
+    const rawBrakeCoM =
+      brakeForceInput * brkCfg.baseCoMBrakeN * surfGrip * Math.min(1, Math.abs(vLong) / 0.8);
+    const latUsage = Math.min(
+      0.75,
+      Math.abs(this.slipAngle) * 2.0 + Math.abs(this.steerAngle) * Math.min(1, Math.abs(vLong) / 22)
+    );
+    const availBrakeForce = grip * totalLoad * Math.sqrt(Math.max(0.25, 1 - latUsage * latUsage));
+    let effectiveBrakeCoM = rawBrakeCoM;
+    let wheelBrakePulse = 1.0;
+
+    if (
+      !launchArmed &&
+      brakeForceInput > brkCfg.absBrakeThreshold &&
+      absFwdKmhPre > brkCfg.absMinSpeedKmh &&
+      this.handbrakeLevel < 0.1 &&
+      (rawBrakeCoM > availBrakeForce * 0.92 || surfGrip < 0.92)
+    ) {
+      this.absPhase += dt * brkCfg.absPulseHz;
+      wheelBrakePulse =
+        brkCfg.absWheelPulseMin +
+        (1 - brkCfg.absWheelPulseMin) * (0.5 + 0.5 * Math.sin(this.absPhase * Math.PI * 2));
+      effectiveBrakeCoM = Math.min(rawBrakeCoM, availBrakeForce * 0.96);
+      this.absActive = true;
+    }
 
     // Calibrated wheel brake (prevents Rapier 0.21 runaway nose-dive / stoppie!)
     const stopHold =
-      Math.abs(vLong) < 0.30 && rawThrottle < 0.05 && rawBrake < 0.05 ? 22 : 0;
-    const frontBrake = brakeForceInput * 32 + stopHold;
-    const rearBrake = brakeForceInput * 26 + input.handbrake * 65 + stopHold;
+      Math.abs(vLong) < 0.30 && rawThrottle < 0.05 && rawBrake < 0.05 ? brkCfg.stopHoldBrake : 0;
+    const frontBrake = launchArmed
+      ? brkCfg.parkBrake
+      : brakeForceInput * brkCfg.frontWheelBrake * wheelBrakePulse + stopHold;
+    const rearBrake = launchArmed
+      ? brkCfg.parkBrake
+      : brakeForceInput * brkCfg.rearWheelBrake * wheelBrakePulse +
+        this.handbrakeLevel * stabCfg.handbrakeRearBrake +
+        stopHold;
     this.vehicle.setWheelBrake(0, frontBrake);
     this.vehicle.setWheelBrake(1, frontBrake);
     this.vehicle.setWheelBrake(2, rearBrake);
@@ -673,21 +954,22 @@ export class VehiclePhysics {
 
     for (let i = 0; i < 4; i++) {
       this.vehicle.setWheelFrictionSlip(i, i < 2 ? frontSlip : rearSlip);
-      this.vehicle.setWheelSideFrictionStiffness(i, i >= 2 && handbraking ? 0.55 : sideStiff);
+      this.vehicle.setWheelSideFrictionStiffness(i, i < 2 ? baseSideStiff : rearSideStiff);
     }
 
-    // Aero drag + rolling resistance + CoM braking force (zero stoppie!) + downforce
-    const aeroDrag = 0.36 * vLong * Math.abs(vLong);
+    // Aero drag + rolling resistance + grip-scaled CoM braking force + downforce
+    const aeroDrag = dragCfg.aeroCoeff * vLong * Math.abs(vLong);
     const rollingBase =
-      this.surface === 'offroad' ? 1050 : this.surface === 'gravel_shoulder' ? 460 : 200;
+      this.surface === 'offroad'
+        ? dragCfg.rollingOffroadN
+        : this.surface === 'gravel_shoulder'
+          ? dragCfg.rollingGravelN
+          : dragCfg.rollingTarmacN;
     const rolling = rollingBase * Math.tanh(vLong * 2.5);
     const totalDrag = aeroDrag + rolling;
     const fBrakeCoM =
-      Math.abs(vLong) > 0.05
-        ? -Math.sign(vLong) * brakeForceInput * 13500 * Math.min(1, Math.abs(vLong) / 0.8)
-        : 0;
+      !launchArmed && Math.abs(vLong) > 0.05 ? -Math.sign(vLong) * effectiveBrakeCoM : 0;
     const longResist = totalDrag - fBrakeCoM;
-    const downforce = 0.28 * vLong * vLong;
 
     this.chassisBody.resetForces(true);
     this.tmpVec.x = -this.fwd.x * longResist - this.up.x * downforce;
@@ -695,11 +977,7 @@ export class VehiclePhysics {
     this.tmpVec.z = -this.fwd.z * longResist - this.up.z * downforce;
     this.chassisBody.addForce(this.tmpVec, true);
 
-    // Anti-roll bars (lateral) + Anti-pitch stabilizer (longitudinal, zero wheelie/stoppie!)
-    const s0 = this.vehicle.wheelSuspensionLength(0) ?? SUSP_EQ_LEN;
-    const s1 = this.vehicle.wheelSuspensionLength(1) ?? SUSP_EQ_LEN;
-    const s2 = this.vehicle.wheelSuspensionLength(2) ?? SUSP_EQ_LEN;
-    const s3 = this.vehicle.wheelSuspensionLength(3) ?? SUSP_EQ_LEN;
+    // Anti-roll bars (lateral) + Anti-pitch stabilizer + Yaw assist (off during handbrake)
     const arbTorque = (s0 - s1) * 9500 + (s2 - s3) * 8500;
     const frontSusp = (s0 + s1) * 0.5;
     const rearSusp = (s2 + s3) * 0.5;
@@ -707,29 +985,51 @@ export class VehiclePhysics {
     const wPitch = wBefore.x * this.left.x + wBefore.y * this.left.y + wBefore.z * this.left.z;
     const pitchTorque = (frontSusp - rearSusp) * 14000 - wPitch * 1800;
 
+    let yawTorque = 0;
+    const yaCfg = stabCfg.yawAssist;
+    if (
+      this.assistsEnabled &&
+      this.handbrakeLevel < 0.05 &&
+      Math.abs(vLong) > yaCfg.minSpeedMs &&
+      groundedCount >= 2
+    ) {
+      const rKin = (vLong * Math.tan(this.steerAngle)) / spec.wheelbase;
+      const rMax = (grip * 9.81 * yaCfg.maxGripLatGScale) / Math.max(1.0, Math.abs(vLong));
+      const rTarget = Math.max(-rMax, Math.min(rMax, rKin));
+      const wYaw = wBefore.x * this.up.x + wBefore.y * this.up.y + wBefore.z * this.up.z;
+      const yawErr = rTarget - wYaw;
+      const excessOrOpp =
+        Math.abs(wYaw) > Math.abs(rTarget) ||
+        (wYaw !== 0 && rTarget !== 0 && Math.sign(wYaw) !== Math.sign(rTarget));
+      const gain = excessOrOpp ? yaCfg.dampGain : yaCfg.trackGain;
+      const maxYawTorque = grip * spec.mass * 9.81 * spec.wheelbase * yaCfg.maxTorqueGripFactor;
+      yawTorque = Math.max(-maxYawTorque, Math.min(maxYawTorque, yawErr * gain));
+    }
+
     this.chassisBody.resetTorques(true);
-    this.tmpVec.x = this.fwd.x * arbTorque + this.left.x * pitchTorque;
-    this.tmpVec.y = this.fwd.y * arbTorque + this.left.y * pitchTorque;
-    this.tmpVec.z = this.fwd.z * arbTorque + this.left.z * pitchTorque;
+    this.tmpVec.x = this.fwd.x * arbTorque + this.left.x * pitchTorque + this.up.x * yawTorque;
+    this.tmpVec.y = this.fwd.y * arbTorque + this.left.y * pitchTorque + this.up.y * yawTorque;
+    this.tmpVec.z = this.fwd.z * arbTorque + this.left.z * pitchTorque + this.up.z * yawTorque;
     this.chassisBody.addTorque(this.tmpVec, true);
 
-    // Low-speed lateral creep suppression (< 15 km/h) so Rapier never feels icy at parking speed
-    const absFwdKmh = Math.abs(vLong) * 3.6;
-    if (absFwdKmh < 15.0 && !handbraking) {
-      const anyContact =
-        this.vehicle.wheelIsInContact(0) ||
-        this.vehicle.wheelIsInContact(1) ||
-        this.vehicle.wheelIsInContact(2) ||
-        this.vehicle.wheelIsInContact(3);
-      if (anyContact) {
-        const dampScale = Math.exp(-26.0 * dt);
-        const newVLat = vLat * dampScale;
-        const dvLat = newVLat - vLat;
-        this.tmpVec.x = vBefore.x + this.left.x * dvLat;
-        this.tmpVec.y = vBefore.y + this.left.y * dvLat;
-        this.tmpVec.z = vBefore.z + this.left.z * dvLat;
-        this.chassisBody.setLinvel(this.tmpVec, true);
-      }
+    // Blended low-speed lateral creep suppression (smoothstep from 10 to 25 km/h, no hard step)
+    if (absFwdKmhPre < stabCfg.lowSpeedLatKillMaxKmh && this.handbrakeLevel < 0.1 && groundedCount > 0) {
+      const t = Math.max(
+        0,
+        Math.min(
+          1,
+          (absFwdKmhPre - stabCfg.lowSpeedLatKillMinKmh) /
+            (stabCfg.lowSpeedLatKillMaxKmh - stabCfg.lowSpeedLatKillMinKmh)
+        )
+      );
+      const blend = 1 - t * t * (3 - 2 * t);
+      const dampScale = Math.exp(-stabCfg.lowSpeedLatKillRate * blend * dt);
+      const newVLat = vLat * dampScale;
+      const dvLat = newVLat - vLat;
+      this.tmpVec.x = vBefore.x + this.left.x * dvLat;
+      this.tmpVec.y = vBefore.y + this.left.y * dvLat;
+      this.tmpVec.z = vBefore.z + this.left.z * dvLat;
+      this.chassisBody.setLinvel(this.tmpVec, true);
     }
 
     // Step Rapier vehicle controller & physics world
@@ -789,7 +1089,7 @@ export class VehiclePhysics {
     this.rapier.world.contactPairsWith(this.chassisCollider, (other) => {
       if (!this.rapier.wallColliderHandles.has(other.handle)) return;
       this.rapier.world.contactPair(this.chassisCollider, other, (manifold) => {
-        if (manifold.numSolverContacts() > 0) {
+        if (manifold.numContacts() > 0) {
           this.colliding = true;
         }
       });
@@ -813,7 +1113,7 @@ export class VehiclePhysics {
     const distAlongHeading =
       (tAfter.x - stepStartX) * this.fwd.x +
       (tAfter.z - stepStartZ) * this.fwd.z;
-    this.wheelSpin += distAlongHeading / WHEEL_RADIUS;
+    this.wheelSpin += distAlongHeading / spec.wheelRadius;
 
     // Single source of truth speedometer: non-negative forward speed x 3.6, lightly smoothed
     const rawFwdKmh = Math.max(0, finalVLong) * 3.6;
@@ -821,7 +1121,7 @@ export class VehiclePhysics {
     if (this.displaySpeedKmh < 0.15 && rawFwdKmh < 0.15) this.displaySpeedKmh = 0;
 
     // Slope gravity diagnostic
-    const slopeGravity = -MASS * 9.81 * this.fwd.y;
+    const slopeGravity = -spec.mass * 9.81 * this.fwd.y;
 
     const dbg = this.debugStats;
     dbg.throttle = throttle;
@@ -842,17 +1142,22 @@ export class VehiclePhysics {
     dbg.surface = this.surface;
     dbg.colliding = this.colliding;
     dbg.nanGuardTriggered = this.nanGuardTriggered;
+    dbg.tcEnabled = this.assistsEnabled;
+    dbg.tcActive = this.tcActive;
+    dbg.absActive = this.absActive;
+    dbg.launchState = this.launchState;
 
     // Slip & drift metrics
     this.slipAngle =
       rawFwdKmh > 15 ? Math.atan2(finalVLat, Math.max(2.0, Math.abs(finalVLong))) : 0;
     const absSlipDeg = Math.abs(this.slipAngle) * (180 / Math.PI);
-    const wheelSlipExtra = handbraking && rawFwdKmh > 15 ? 0.65 : 0;
+    const wheelSlipExtra = this.handbrakeLevel > 0.2 && rawFwdKmh > 15 ? 0.65 : 0;
     const rawSlip = Math.max(0, Math.min(1, (absSlipDeg - 6) / 28 + wheelSlipExtra));
     this.slipIntensity = damp(this.slipIntensity, rawSlip, 10, dt);
 
     this.drifting =
-      this.displaySpeedKmh > 26 && (absSlipDeg > 11 || (handbraking && absSlipDeg > 6));
+      this.displaySpeedKmh > 26 &&
+      (absSlipDeg > 11 || (this.handbrakeLevel > 0.2 && absSlipDeg > 6));
     if (this.drifting) {
       this.driftDistanceM += Math.max(0, finalVLong) * dt;
       if (this.driftDistanceM > this.longestDriftM) {
@@ -898,10 +1203,10 @@ export class VehiclePhysics {
     out.speedMs = Math.max(0, vLong);
     out.speedKmh = this.displaySpeedKmh;
     out.rpm = this.rpm;
-    out.redlineRpm = REDLINE_RPM;
+    out.redlineRpm = this.activeSpec.redlineRpm;
     out.gear = this.gear;
     out.boostPsi = this.boostPsi;
-    out.maxBoostPsi = MAX_BOOST_PSI;
+    out.maxBoostPsi = this.activeSpec.maxBoostPsi;
     out.steerAngle = this.steerAngle;
     out.visualSteerAngle = this.visualSteerAngle;
     out.steerInput = this.smoothedSteerInput;
@@ -914,6 +1219,10 @@ export class VehiclePhysics {
     out.braking = this.braking;
     out.headlightsOn = this.headlightsOn;
     out.backfireIntensity = this.backfireIntensity;
+    out.tcEnabled = this.assistsEnabled;
+    out.tcActive = this.tcActive;
+    out.absActive = this.absActive;
+    out.launchState = this.launchState;
     out.s = this.s;
     out.progress = Math.max(0, Math.min(1, this.s / this.track.totalLength));
     out.lateralOffset = this.lateralOffset;
@@ -922,6 +1231,9 @@ export class VehiclePhysics {
     out.roll = this.roll;
     out.heave = this.heave;
     out.offroadWarning = this.offroadWarning;
+    const qt = this.track.samples[this.sampleIndex];
+    out.zone = qt ? qt.zone : 'forest';
+    out.inTunnel = qt ? qt.isTunnel : false;
     return out;
   }
 

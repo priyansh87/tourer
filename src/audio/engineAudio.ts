@@ -1,5 +1,9 @@
 import type { VehicleTelemetry } from '../types';
 
+function finiteOr(v: number, fallback: number): number {
+  return Number.isFinite(v) ? v : fallback;
+}
+
 /**
  * 100% Procedural Web Audio API synthesizer for the Mk4 Supra's 2JZ-GTE:
  *  - Inline-6 firing harmonics (3x & 6x crank fundamental)
@@ -315,30 +319,37 @@ export class EngineAudio {
     }
 
     // Inline-6 crank firing frequency (3 firing pulses per revolution)
-    const crankHz = (tel.rpm / 60) * 1.5;
+    const rpm = finiteOr(tel.rpm, 900);
+    const crankHz = Math.max(10, (rpm / 60) * 1.5);
     this.oscMain.frequency.setTargetAtTime(crankHz, now, 0.03);
     this.oscSub.frequency.setTargetAtTime(crankHz * 0.5, now, 0.03);
     this.oscSix.frequency.setTargetAtTime(crankHz * 2.0, now, 0.03);
 
-    const rpmNorm = Math.max(0, Math.min(1, (tel.rpm - 800) / 6800));
+    const rpmSpan = Math.max(1000, finiteOr(tel.redlineRpm, 7400) - 800);
+    const rpmNorm = Math.max(0, Math.min(1, (rpm - 800) / rpmSpan));
     this.engineFilter.frequency.setTargetAtTime(280 + rpmNorm * 1950, now, 0.04);
     this.engineGain.gain.setTargetAtTime(0.11 + rpmNorm * 0.16, now, 0.05);
 
-    // Turbo spool whine rises with boost PSI
-    const boostFrac = Math.max(0, tel.boostPsi / tel.maxBoostPsi);
+    // Turbo spool whine rises with boost PSI (naturally aspirated cars have maxBoostPsi === 0)
+    const boostFrac =
+      tel.maxBoostPsi > 0 && Number.isFinite(tel.boostPsi)
+        ? Math.max(0, Math.min(1, tel.boostPsi / tel.maxBoostPsi))
+        : 0;
     this.turboOsc.frequency.setTargetAtTime(1250 + boostFrac * 2650, now, 0.05);
     this.turboGain.gain.setTargetAtTime(boostFrac * 0.032, now, 0.05);
 
     // Tire scrub / wet hiss / gravel crunch
+    const speedKmh = Math.max(0, finiteOr(tel.speedKmh, 0));
+    const slipIntensity = Math.max(0, finiteOr(tel.slipIntensity, 0));
     const isWet = tel.surface === 'wet_tarmac';
     const isGravel = tel.surface === 'gravel_shoulder' || tel.surface === 'offroad';
-    const wetHiss = isWet ? Math.min(0.12, (tel.speedKmh / 160) * 0.12) : 0;
-    const scrub = tel.slipIntensity * (isGravel ? 0.22 : 0.16);
+    const wetHiss = isWet ? Math.min(0.12, (speedKmh / 160) * 0.12) : 0;
+    const scrub = slipIntensity * (isGravel ? 0.22 : 0.16);
     this.tireFilter.frequency.setTargetAtTime(isGravel ? 680 : isWet ? 2400 : 1450, now, 0.05);
     this.tireGain.gain.setTargetAtTime(Math.max(wetHiss, scrub), now, 0.05);
 
     // Mountain wind rush
-    const speedFrac = Math.min(1, tel.speedKmh / 220);
+    const speedFrac = Math.min(1, speedKmh / 220);
     this.windFilter.frequency.setTargetAtTime(220 + speedFrac * 620, now, 0.08);
     this.windGain.gain.setTargetAtTime(0.03 + speedFrac * 0.08, now, 0.08);
 

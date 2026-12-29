@@ -1,8 +1,10 @@
+export type CarId = 'db12' | 'gt3rs';
 export type GameMode = 'stage' | 'tourer';
 export type WeatherPreset = 'monsoon' | 'morning' | 'golden' | 'snow';
 export type QualityPreset = 'low' | 'medium' | 'high';
-export type CameraMode = 'orbit' | 'chase' | 'driver' | 'dashcam' | 'hood';
-export type GameState = 'title' | 'intro' | 'countdown' | 'driving' | 'paused' | 'finished';
+export type CameraMode = 'orbit' | 'chase' | 'close' | 'driver' | 'dashcam' | 'hood';
+export type RouteZoneId = 'forest' | 'village' | 'hairpins' | 'tunnel' | 'snow';
+export type GameState = 'brand' | 'title' | 'intro' | 'countdown' | 'driving' | 'paused' | 'finished';
 
 export type SurfaceType =
   | 'tarmac'
@@ -24,10 +26,11 @@ export interface PaceNote {
 
 export interface StageRecord {
   totalTime: number;
-  sectors: [number, number, number];
+  sectors: number[];
   topSpeedKmh: number;
   longestDriftM: number;
   weather: WeatherPreset;
+  carId?: CarId;
 }
 
 export interface InputState {
@@ -42,6 +45,7 @@ export interface InputState {
   mutePressed: boolean;
   pausePressed: boolean;
   debugPressed: boolean;
+  tcTogglePressed: boolean;
   usingGamepad: boolean;
 }
 
@@ -64,6 +68,10 @@ export interface PhysicsDebugStats {
   surface: SurfaceType;
   colliding: boolean;
   nanGuardTriggered: boolean;
+  tcEnabled: boolean;
+  tcActive: boolean;
+  absActive: boolean;
+  launchState: 'idle' | 'armed' | 'launching';
 }
 
 export interface VehicleTelemetry {
@@ -75,7 +83,7 @@ export interface VehicleTelemetry {
   boostPsi: number; // 0..18
   maxBoostPsi: number;
   steerAngle: number; // radians, + left
-  visualSteerAngle: number; // radians, + left (32 deg low speed -> 8 deg high speed)
+  visualSteerAngle: number; // radians, + left (26 deg low speed -> 6.4 deg high speed)
   steerInput: number; // smoothed -1..+1 for in-car steering wheel
   wheelSpin: number; // radians, accumulated roll angle (distance / radius)
   slipAngle: number; // radians
@@ -86,6 +94,10 @@ export interface VehicleTelemetry {
   braking: boolean;
   headlightsOn: boolean;
   backfireIntensity: number; // 0..1
+  tcEnabled: boolean;
+  tcActive: boolean;
+  absActive: boolean;
+  launchState: 'idle' | 'armed' | 'launching';
   s: number;
   progress: number; // 0..1
   lateralOffset: number;
@@ -94,6 +106,8 @@ export interface VehicleTelemetry {
   roll: number;
   heave: number;
   offroadWarning: boolean;
+  zone: RouteZoneId;
+  inTunnel: boolean;
 }
 
 export const WEATHER_LABELS: Record<WeatherPreset, string> = {

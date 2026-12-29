@@ -24,9 +24,11 @@ npm run build    # tsc --noEmit && vite build
 ```
 
 ## Credits & License
-- **Car Model:** This work is based on ["2024 Aston Martin DB12"](https://sketchfab.com/3d-models/2024-aston-martin-db12-8c4ca9512b5344b394df814642be2f3d) by [Ddiaz Design](https://sketchfab.com/ddiaz-design) licensed under [CC BY-NC-SA 4.0](http://creativecommons.org/licenses/by-nc-sa/4.0/).
-  - **Modifications:** Optimized with `gltf-transform` / Meshopt compression, engine & interior meshes simplified under 200k triangles, brand badges and manufacturer plates removed, materials tuned for WebGL2 clearcoat reflections and brake-reactive tail lights.
-  - **Disclaimer:** Modified for Manali Tourer. Non-commercial fan project, not affiliated with or endorsed by Aston Martin.
+- **Car Models:**
+  - This work is based on ["2024 Aston Martin DB12"](https://sketchfab.com/3d-models/2024-aston-martin-db12-8c4ca9512b5344b394df814642be2f3d) by [Ddiaz Design](https://sketchfab.com/ddiaz-design) licensed under [CC BY-NC-SA 4.0](http://creativecommons.org/licenses/by-nc-sa/4.0/).
+  - Secondary car: "Porsche 911 GT3 RS Weissach" (`public/models/porsche-gt3rs.glb`, textures converted to WebP, dense interior/grille meshes simplified, Meshopt compressed).
+  - **Modifications:** Optimized with `gltf-transform` / Meshopt compression, materials tuned for WebGL2 clearcoat reflections, live paint repainting, rotating steering wheels, digital instrument clusters, and brake-reactive tail lights.
+  - **Disclaimer:** Modified for Manali Tourer. Non-commercial fan project, not affiliated with or endorsed by Aston Martin or Porsche.
 - **Gas Station Model:** This work is based on ["Abandoned Gas Station"](https://sketchfab.com/3d-models/abandoned-gas-station-723841490e264be39b2e3ca8e0a1df87) by [Mondels](https://sketchfab.com/IdkCallMeJunia) licensed under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/).
   - **Modifications:** Square earth base & built-in road removed, textures compressed to WebP (1024/512), Meshopt compressed, rescaled to vehicle height, fitted with bilingual Hindi/English Manali signage, canopy rain drips, flickering fluorescent tube light, and warm forecourt lamp.
 - **Forecourt Concrete Scan:** This work uses textures derived from ["Printed concrete floor with moss - Scan"](https://sketchfab.com/3d-models/printed-concrete-floor-with-moss-scan-bef9dd469c3a4ca1a3fbce05b6698632) by [Tijerín Art Studio](https://sketchfab.com/tijerin_art) licensed under [CC BY 4.0](http://creativecommons.org/licenses/by/4.0/).

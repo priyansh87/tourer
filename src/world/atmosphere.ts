@@ -9,7 +9,8 @@ export interface AtmosphereSystem {
     dt: number,
     cameraPos: THREE.Vector3,
     focusPos: THREE.Vector3,
-    time: number
+    time: number,
+    inTunnel?: boolean
   ): void;
   dispose(): void;
 }
@@ -347,20 +348,35 @@ export function createAtmosphere(
   setWeather('monsoon');
 
   const update = (
-    _dt: number,
+    dt: number,
     cameraPos: THREE.Vector3,
     focusPos: THREE.Vector3,
-    time: number
+    time: number,
+    inTunnel = false
   ) => {
     skyDome.position.copy(cameraPos);
 
-    sunLight.target.position.copy(focusPos);
+    // Shadow-map texel snapping keeps PCF shadows crisp across 12 km with zero swimming
+    const shadowTexel = 96 / 2048;
+    const snapX = Math.round(focusPos.x / shadowTexel) * shadowTexel;
+    const snapY = Math.round(focusPos.y / shadowTexel) * shadowTexel;
+    const snapZ = Math.round(focusPos.z / shadowTexel) * shadowTexel;
+    sunLight.target.position.set(snapX, snapY, snapZ);
     sunLight.position.set(
-      focusPos.x + currentSunDir.x * 58,
-      focusPos.y + currentSunDir.y * 58,
-      focusPos.z + currentSunDir.z * 58
+      snapX + currentSunDir.x * 58,
+      snapY + currentSunDir.y * 58,
+      snapZ + currentSunDir.z * 58
     );
     sunLight.target.updateMatrixWorld();
+
+    // Smoothly darken sky/sun & suppress rain/snow inside the Atal Tunnel
+    const k = 1 - Math.exp(-6.0 * Math.max(0.001, dt));
+    const targetSunI = inTunnel ? 0.08 : activeConfig.sunIntensity;
+    const targetHemiI = inTunnel ? 0.30 : activeConfig.hemiIntensity;
+    sunLight.intensity += (targetSunI - sunLight.intensity) * k;
+    hemiLight.intensity += (targetHemiI - hemiLight.intensity) * k;
+    rainLines.visible = !inTunnel && activeConfig.precipMode === 'rain';
+    snowPoints.visible = !inTunnel && activeConfig.precipMode === 'snow';
 
     // Keep cool rim light positioned ahead, above & slightly offset behind the car silhouette
     let vx = focusPos.x - cameraPos.x;
@@ -381,7 +397,7 @@ export function createAtmosphere(
     );
     rimLight.target.updateMatrixWorld();
 
-    if (activeConfig.precipMode === 'rain') {
+    if (!inTunnel && activeConfig.precipMode === 'rain') {
       const cMinX = GAS_STATION_CANOPY_BOUNDS.minX;
       const cMaxX = GAS_STATION_CANOPY_BOUNDS.maxX;
       const cMinZ = GAS_STATION_CANOPY_BOUNDS.minZ;
@@ -410,7 +426,7 @@ export function createAtmosphere(
         rainPosAttr.setXYZ(i * 2 + 1, x - 0.05, y - 0.58, z - 0.025);
       }
       rainPosAttr.needsUpdate = true;
-    } else if (activeConfig.precipMode === 'snow') {
+    } else if (!inTunnel && activeConfig.precipMode === 'snow') {
       const cMinX = GAS_STATION_CANOPY_BOUNDS.minX;
       const cMaxX = GAS_STATION_CANOPY_BOUNDS.maxX;
       const cMinZ = GAS_STATION_CANOPY_BOUNDS.minZ;

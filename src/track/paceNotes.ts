@@ -115,6 +115,33 @@ export function generatePaceNotes(track: TrackSpline): PaceNote[] {
     });
   }
 
+  // Structural callouts for Beas River Bridge and Atal Tunnel
+  if (track.bridgeRange.startS > 0) {
+    notes.push({
+      id: id++,
+      triggerS: Math.max(0, track.bridgeRange.startS - 110),
+      cornerS: track.bridgeRange.startS,
+      endS: track.bridgeRange.endS,
+      direction: 'hazard',
+      severity: 5,
+      label: 'BEAS BRIDGE',
+      modifier: 'CAUTION',
+    });
+  }
+  if (track.tunnelRange.startS > 0) {
+    notes.push({
+      id: id++,
+      triggerS: Math.max(0, track.tunnelRange.startS - 130),
+      cornerS: track.tunnelRange.startS,
+      endS: track.tunnelRange.startS + 60,
+      direction: 'hazard',
+      severity: 6,
+      label: 'ATAL TUNNEL',
+      modifier: 'CAUTION',
+    });
+  }
+
+  notes.sort((a, b) => a.cornerS - b.cornerS);
   return notes;
 }
 

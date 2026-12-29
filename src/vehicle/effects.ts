@@ -1,11 +1,9 @@
 import * as THREE from 'three';
 import type { TrackSpline } from '../track/spline';
 import type { VehicleTelemetry, WeatherPreset } from '../types';
-import { VEHICLE_SPECS } from './physics';
+import { CAR_CATALOG, type CarSpec } from './carCatalog';
 
 const MAX_PARTICLES = 960;
-const FRONT_HALF_TRACK = VEHICLE_SPECS.frontTrack * 0.5;
-const REAR_HALF_TRACK = VEHICLE_SPECS.rearTrack * 0.5;
 
 const FOG_PRESETS: Record<WeatherPreset, { color: number; density: number }> = {
   monsoon: { color: 0xafb9b1, density: 0.0040 },
@@ -16,6 +14,7 @@ const FOG_PRESETS: Record<WeatherPreset, { color: number; density: number }> = {
 
 export interface VehicleEffects {
   group: THREE.Group;
+  setCarSpec(spec: CarSpec): void;
   setWeather(weather: WeatherPreset): void;
   update(
     dt: number,
@@ -586,6 +585,18 @@ export function buildVehicleEffects(track: TrackSpline): VehicleEffects {
     }
   };
 
+  let frontHalfTrack = CAR_CATALOG.db12.frontTrack * 0.5;
+  let rearHalfTrack = CAR_CATALOG.db12.rearTrack * 0.5;
+  let frontAxleZ = CAR_CATALOG.db12.frontAxleZ;
+  let rearAxleZ = CAR_CATALOG.db12.rearAxleZ;
+
+  const setCarSpec = (spec: CarSpec) => {
+    frontHalfTrack = spec.frontTrack * 0.5;
+    rearHalfTrack = spec.rearTrack * 0.5;
+    frontAxleZ = spec.frontAxleZ;
+    rearAxleZ = spec.rearAxleZ;
+  };
+
   const update = (
     dt: number,
     carPos: THREE.Vector3,
@@ -608,23 +619,23 @@ export function buildVehicleEffects(track: TrackSpline): VehicleEffects {
     uniforms.uCamPos.value.copy(cameraPos);
 
     // 4 wheel contact patch positions (FL=0, FR=1, RL=2, RR=3)
-    const fz = VEHICLE_SPECS.frontAxleZ;
-    const rz = VEHICLE_SPECS.rearAxleZ;
-    wheelX[0] = carPos.x + tmpFwd.x * fz + tmpLeft.x * FRONT_HALF_TRACK;
-    wheelY[0] = carPos.y + tmpFwd.y * fz + tmpLeft.y * FRONT_HALF_TRACK;
-    wheelZ[0] = carPos.z + tmpFwd.z * fz + tmpLeft.z * FRONT_HALF_TRACK;
+    const fz = frontAxleZ;
+    const rz = rearAxleZ;
+    wheelX[0] = carPos.x + tmpFwd.x * fz + tmpLeft.x * frontHalfTrack;
+    wheelY[0] = carPos.y + tmpFwd.y * fz + tmpLeft.y * frontHalfTrack;
+    wheelZ[0] = carPos.z + tmpFwd.z * fz + tmpLeft.z * frontHalfTrack;
 
-    wheelX[1] = carPos.x + tmpFwd.x * fz - tmpLeft.x * FRONT_HALF_TRACK;
-    wheelY[1] = carPos.y + tmpFwd.y * fz - tmpLeft.y * FRONT_HALF_TRACK;
-    wheelZ[1] = carPos.z + tmpFwd.z * fz - tmpLeft.z * FRONT_HALF_TRACK;
+    wheelX[1] = carPos.x + tmpFwd.x * fz - tmpLeft.x * frontHalfTrack;
+    wheelY[1] = carPos.y + tmpFwd.y * fz - tmpLeft.y * frontHalfTrack;
+    wheelZ[1] = carPos.z + tmpFwd.z * fz - tmpLeft.z * frontHalfTrack;
 
-    wheelX[2] = carPos.x + tmpFwd.x * rz + tmpLeft.x * REAR_HALF_TRACK;
-    wheelY[2] = carPos.y + tmpFwd.y * rz + tmpLeft.y * REAR_HALF_TRACK;
-    wheelZ[2] = carPos.z + tmpFwd.z * rz + tmpLeft.z * REAR_HALF_TRACK;
+    wheelX[2] = carPos.x + tmpFwd.x * rz + tmpLeft.x * rearHalfTrack;
+    wheelY[2] = carPos.y + tmpFwd.y * rz + tmpLeft.y * rearHalfTrack;
+    wheelZ[2] = carPos.z + tmpFwd.z * rz + tmpLeft.z * rearHalfTrack;
 
-    wheelX[3] = carPos.x + tmpFwd.x * rz - tmpLeft.x * REAR_HALF_TRACK;
-    wheelY[3] = carPos.y + tmpFwd.y * rz - tmpLeft.y * REAR_HALF_TRACK;
-    wheelZ[3] = carPos.z + tmpFwd.z * rz - tmpLeft.z * REAR_HALF_TRACK;
+    wheelX[3] = carPos.x + tmpFwd.x * rz - tmpLeft.x * rearHalfTrack;
+    wheelY[3] = carPos.y + tmpFwd.y * rz - tmpLeft.y * rearHalfTrack;
+    wheelZ[3] = carPos.z + tmpFwd.z * rz - tmpLeft.z * rearHalfTrack;
 
     const speedNorm = Math.max(0, Math.min(1, (tel.speedKmh - 10) / 145));
     const slipNorm = Math.max(0, Math.min(1, tel.slipIntensity));
@@ -931,5 +942,5 @@ export function buildVehicleEffects(track: TrackSpline): VehicleEffects {
     skidInst.dispose();
   };
 
-  return { group, setWeather, update, clear, dispose };
+  return { group, setCarSpec, setWeather, update, clear, dispose };
 }

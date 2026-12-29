@@ -2,13 +2,14 @@ import * as THREE from 'three';
 import './ui/styles.css';
 import { TrackSpline } from './track/spline';
 import { generatePaceNotes, getActivePaceNote } from './track/paceNotes';
-import { buildRoadMesh } from './track/roadMesh';
+import { buildRoadMesh, loadGuardrailModel, type RoadAssets, type GuardrailAssets } from './track/roadMesh';
 import { buildTerrain } from './track/terrain';
 import { createAtmosphere } from './world/atmosphere';
 import { createPostProcessing } from './post/postProcessing';
-import { buildVegetation } from './world/vegetation';
-import { buildWorldProps } from './world/props';
+import { buildVegetation, type VegetationAssets } from './world/vegetation';
+import { buildWorldProps, type WorldProps } from './world/props';
 import { createInterpolatedPose, initRapier, VehiclePhysics } from './vehicle/physics';
+import { CAR_CATALOG, type CarSpec } from './vehicle/carCatalog';
 import { loadCarModel, type CarModel } from './vehicle/carModel';
 import { loadGasStation, type GasStationAssets } from './world/gasStation';
 import { GAS_STATION_UNLOAD_S, STAGE_START_LINE_S } from './world/gasStationConfig';
@@ -17,9 +18,11 @@ import { CameraRig, type OrbitView } from './camera/cameraRig';
 import { EngineAudio } from './audio/engineAudio';
 import { InputManager } from './input/inputManager';
 import { GameHud } from './ui/hud';
-import type { GameMode, GameState, QualityPreset, StageRecord, WeatherPreset } from './types';
+import type { CarId, GameMode, GameState, QualityPreset, StageRecord, WeatherPreset } from './types';
 
-const PB_KEY = 'manali_tourer_pb_v1';
+const PB_KEY = 'manali_tourer_pb_12km_v2';
+// Stop after road & terrain so user can drive the 12 km route before scenery is added
+const SCENERY_ENABLED = false;
 
 function loadPb(): StageRecord | null {
   try {
@@ -69,21 +72,27 @@ function main(): void {
   scene.add(atmosphere.group);
 
   const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
-  const road = buildRoadMesh(track, maxAnisotropy);
-  scene.add(road.group);
+  let road: RoadAssets | null = null;
+  let guardrailAssets: GuardrailAssets | null = null;
 
   const terrain = buildTerrain(track, maxAnisotropy);
   scene.add(terrain.group);
 
-  const vegetation = buildVegetation(track, terrain);
-  scene.add(vegetation.group);
+  const vegetation: VegetationAssets | null = SCENERY_ENABLED
+    ? buildVegetation(track, terrain)
+    : null;
+  if (vegetation) scene.add(vegetation.group);
 
-  const props = buildWorldProps(track);
-  scene.add(props.group);
+  const props: WorldProps | null = SCENERY_ENABLED ? buildWorldProps(track) : null;
+  if (props) scene.add(props.group);
 
-  // Vehicle physics (initialized after Rapier WASM loads) & tyre effects
+  // Vehicle physics (initialized after Rapier WASM loads), multi-car cache & tyre effects
   let physics: VehiclePhysics | null = null;
   const renderPose = createInterpolatedPose();
+  const carCache = new Map<CarId, CarModel>();
+  const paintByCar = new Map<CarId, number | null>();
+  let activeCarId: CarId = 'db12';
+  let carLoadingId: CarId | null = null;
   let car: CarModel | null = null;
   let gasStation: GasStationAssets | null = null;
   let stationReloading = false;
@@ -96,12 +105,14 @@ function main(): void {
   const inputMgr = new InputManager();
 
   // State machine
-  let gameState: GameState = 'title';
+  let gameState: GameState = 'brand';
   let gameMode: GameMode = 'stage';
   let weather: WeatherPreset = 'monsoon';
   let quality: QualityPreset = 'high';
   let personalBest = loadPb();
   let wireframeOn = false;
+  let brandTimer = 0;
+  const BRAND_DURATION = 2.4;
 
   const INTRO_DURATION = 4.0;
   let introTimer = 0;
@@ -109,12 +120,12 @@ function main(): void {
   let countdownTimer = 0;
   let lastBeepStep = 4;
   let stageTime = 0;
-  let sectorTimes: [number, number, number] = [0, 0, 0];
-  let sectorPassed = [false, false];
+  let sectorTimes: number[] = [0, 0, 0, 0, 0];
+  let sectorPassed = [false, false, false, false];
 
   const applyQuality = (q: QualityPreset) => {
     quality = q;
-    vegetation.setQuality(q);
+    if (vegetation) vegetation.setQuality(q);
     const pr = getPixelRatio();
     renderer.setPixelRatio(pr);
     renderer.shadowMap.enabled = q !== 'low';
@@ -124,7 +135,7 @@ function main(): void {
   const applyWeather = (w: WeatherPreset) => {
     weather = w;
     atmosphere.setWeather(w);
-    road.setWeather(w);
+    if (road) road.setWeather(w);
     if (physics) physics.setWeather(w);
     effects.setWeather(w);
     if (gasStation) gasStation.setWeather(w);
@@ -195,13 +206,15 @@ function main(): void {
     effects.clear();
     stageTime = 0;
     stageTimerRunning = false;
-    sectorTimes = [0, 0, 0];
-    sectorPassed = [false, false];
+    sectorTimes = [0, 0, 0, 0, 0];
+    sectorPassed = [false, false, false, false];
     introTimer = 0;
     resetFrameClock();
+    if (road) road.update(0, true);
+    terrain.update(elapsedClock, 0, true);
 
     hud.setCameraLabel('chase');
-    props.setStartLight('amber');
+    if (props) props.setStartLight('amber');
 
     gameState = 'intro';
     audio.playEngineStart();
@@ -215,8 +228,75 @@ function main(): void {
     hud.setWireframeActive(wireframeOn);
   };
 
+  const dismissBrand = () => {
+    if (gameState !== 'brand') return;
+    gameState = 'title';
+    hud.hideBrandScreen();
+    hud.setState('title', gameMode);
+  };
+
+  const applyActiveCar = (loaded: CarModel, spec: CarSpec) => {
+    if (car && car !== loaded) {
+      scene.remove(car.root);
+    }
+    car = loaded;
+    activeCarId = spec.id;
+    const savedPaint = paintByCar.get(spec.id);
+    if (savedPaint !== undefined) {
+      car.setPaintColor(savedPaint);
+    }
+    car.setWireframe(wireframeOn);
+    scene.add(car.root);
+    if (physics) {
+      physics.setCarSpec(spec);
+      physics.getInterpolatedPose(1, renderPose);
+      const tel = physics.getTelemetry();
+      car.update(tel, renderPose, elapsedClock);
+      car.root.updateMatrixWorld(true);
+    }
+    effects.setCarSpec(spec);
+    hud.setActiveCar(spec);
+    hud.setCarLoading(null, 0);
+  };
+
+  const selectCar = (carId: CarId) => {
+    if (carId === activeCarId && car) return;
+    if (carLoadingId === carId) return;
+    const spec = CAR_CATALOG[carId];
+    const cached = carCache.get(carId);
+    if (cached) {
+      applyActiveCar(cached, spec);
+      return;
+    }
+    carLoadingId = carId;
+    hud.setCarLoading(`LOADING ${spec.shortName.toUpperCase()}…`, 4);
+    loadCarModel(spec, maxAnisotropy, (pct) => {
+      if (carLoadingId === carId) {
+        hud.setCarLoading(`LOADING ${spec.shortName.toUpperCase()}…`, pct);
+      }
+    })
+      .then((loaded) => {
+        carCache.set(carId, loaded);
+        if (carLoadingId === carId) {
+          carLoadingId = null;
+          applyActiveCar(loaded, spec);
+        }
+      })
+      .catch((err: unknown) => {
+        carLoadingId = null;
+        hud.setCarLoading(null, 0);
+        console.error('Car swap error:', err);
+      });
+  };
+
   const hud = new GameHud(hudRoot, {
     onStart: startRun,
+    onSelectCar: selectCar,
+    onSelectPaint: (carId, hex) => {
+      paintByCar.set(carId, hex);
+      const target = carCache.get(carId);
+      if (target) target.setPaintColor(hex);
+    },
     onWeatherChange: (w) => {
       applyWeather(w);
     },
@@ -228,13 +308,22 @@ function main(): void {
     },
     onToggleWireframe: toggleWireframe,
     onCycleCamera: () => {
-      if (gameState === 'title' || !car) return;
+      if (gameState === 'title' || gameState === 'brand' || !car) return;
       const mode = cameraRig.cycleDrivingMode();
       hud.setCameraLabel(mode);
     },
     onToggleMute: () => {
       audio.unlock();
       hud.setMuted(audio.toggleMute());
+    },
+    onToggleTc: () => {
+      if (!physics) return;
+      physics.assistsEnabled = !physics.assistsEnabled;
+      hud.setTcEnabled(physics.assistsEnabled);
+      hud.showSplitToast(
+        physics.assistsEnabled ? 'TC + YAW ASSIST ON' : 'TC + YAW ASSIST OFF',
+        physics.assistsEnabled ? 'fast' : 'slow'
+      );
     },
     onResume: () => {
       if (gameState === 'paused') {
@@ -259,28 +348,40 @@ function main(): void {
       resetFrameClock();
       cameraRig.setMode('orbit');
       cameraRig.snap();
-      props.setStartLight('off');
+      if (props) props.setStartLight('off');
       hud.setPersonalBest(personalBest);
       hud.setState('title', gameMode);
     },
     onSkipIntro: () => {
       finishIntro(true);
     },
+    onDismissBrand: dismissBrand,
   });
 
   hud.setPersonalBest(personalBest);
-  hud.setState('title', gameMode);
+  hud.setState('brand', gameMode);
 
-  // Load optimized car + gas station GLB models in parallel with live full-screen loading screen
+  // Load Rapier WASM + DB12 + Manali Fuel Station + GLB Guardrail in parallel
   let carPct = 0;
   let stationPct = 0;
+  let railPct = 0;
+  let physicsReady = false;
   const updateCombinedProgress = () => {
-    hud.setLoadingStatus(carPct * 0.45 + stationPct * 0.55, carPct, stationPct);
+    const pWeight = physicsReady ? 12 : 0;
+    hud.setLoadingStatus(
+      pWeight + carPct * 0.38 + stationPct * 0.40 + railPct * 0.10,
+      carPct,
+      stationPct,
+      physicsReady
+    );
   };
 
   Promise.all([
-    initRapier(),
-    loadCarModel(maxAnisotropy, (pct) => {
+    initRapier().then(() => {
+      physicsReady = true;
+      updateCombinedProgress();
+    }),
+    loadCarModel(CAR_CATALOG.db12, maxAnisotropy, (pct) => {
       carPct = pct;
       updateCombinedProgress();
     }),
@@ -288,22 +389,32 @@ function main(): void {
       stationPct = pct;
       updateCombinedProgress();
     }),
+    loadGuardrailModel(maxAnisotropy, (pct) => {
+      railPct = pct;
+      updateCombinedProgress();
+    }),
   ])
-    .then(([, loadedCar, loadedStation]) => {
+    .then(([, loadedCar, loadedStation, loadedRail]) => {
+      guardrailAssets = loadedRail;
+      road = buildRoadMesh(track, maxAnisotropy, loadedRail);
+      road.setWeather(weather);
+      scene.add(road.group);
+
       physics = new VehiclePhysics(track);
       physics.setWeather(weather);
-      car = loadedCar;
+      carCache.set('db12', loadedCar);
       gasStation = loadedStation;
       gasStation.setWeather(weather);
       scene.add(gasStation.group);
-      scene.add(car.root);
-      car.setWireframe(wireframeOn);
+      applyActiveCar(loadedCar, CAR_CATALOG.db12);
 
-      // Sync first frame before fading out loading screen so car + station appear instantly
+      // Sync first frame before fading out loading screen so car + station + road appear instantly
       physics.getInterpolatedPose(1, renderPose);
       const tel = physics.getTelemetry();
-      car.update(tel, renderPose, 0);
-      car.root.updateMatrixWorld(true);
+      if (car) {
+        car.update(tel, renderPose, 0);
+        car.root.updateMatrixWorld(true);
+      }
       cameraRig.update(
         0.016,
         renderPose.position,
@@ -311,10 +422,11 @@ function main(): void {
         renderPose.heave,
         tel,
         0,
-        car.bodyGroup
+        car ? car.bodyGroup : null,
+        CAR_CATALOG.db12
       );
       gasStation.update(0.016, 0);
-      atmosphere.update(0.016, camera.position, renderPose.position, 0);
+      atmosphere.update(0.016, camera.position, renderPose.position, 0, tel.inTunnel);
       post.render();
 
       hud.setModelReady();
@@ -328,19 +440,21 @@ function main(): void {
   // Clean resource disposal on unload
   window.addEventListener('beforeunload', () => {
     if (physics) physics.dispose();
-    if (car) car.dispose();
+    for (const cached of carCache.values()) cached.dispose();
+    carCache.clear();
     if (gasStation) gasStation.dispose();
     effects.dispose();
     post.dispose();
     atmosphere.dispose();
-    road.dispose();
+    if (road) road.dispose();
+    if (guardrailAssets) guardrailAssets.dispose();
     terrain.dispose();
-    vegetation.dispose();
-    props.dispose();
+    if (vegetation) vegetation.dispose();
+    if (props) props.dispose();
     renderer.dispose();
   });
 
-  // Number keys 1–6 switch acceptance orbit views; V toggles wireframe; Space/Enter/Esc skips intro
+  // Number keys 1–6 switch showroom views; Q/E switch Forza tabs; V toggles wireframe
   const orbitKeyMap: Record<string, OrbitView> = {
     Digit1: 'auto',
     Digit2: 'side',
@@ -350,6 +464,10 @@ function main(): void {
     Digit6: 'top',
   };
   window.addEventListener('keydown', (e) => {
+    if (gameState === 'brand') {
+      dismissBrand();
+      return;
+    }
     if (gameState === 'intro') {
       if (e.code === 'Space' || e.code === 'Enter' || e.code === 'Escape') {
         e.preventDefault();
@@ -362,6 +480,14 @@ function main(): void {
       return;
     }
     if (gameState !== 'title') return;
+    if (e.code === 'KeyQ') {
+      hud.cycleMenuTab(-1);
+      return;
+    }
+    if (e.code === 'KeyE') {
+      hud.cycleMenuTab(1);
+      return;
+    }
     const view = orbitKeyMap[e.code];
     if (view) {
       cameraRig.setOrbitView(view);
@@ -393,6 +519,14 @@ function main(): void {
     }
     const frameDt = Math.min(0.05, Math.max(0.0002, rawDt));
     elapsedClock += frameDt;
+    hud.tickLoadingTips(frameDt);
+
+    if (gameState === 'brand') {
+      brandTimer += frameDt;
+      if (brandTimer >= BRAND_DURATION) {
+        dismissBrand();
+      }
+    }
 
     const input = inputMgr.sample(frameDt);
 
@@ -417,8 +551,18 @@ function main(): void {
       if (input.headlightsPressed && physics) {
         physics.headlightsOn = !physics.headlightsOn;
       }
+      if (input.tcTogglePressed && physics) {
+        physics.assistsEnabled = !physics.assistsEnabled;
+        hud.setTcEnabled(physics.assistsEnabled);
+        hud.showSplitToast(
+          physics.assistsEnabled ? 'TC + YAW ASSIST ON' : 'TC + YAW ASSIST OFF',
+          physics.assistsEnabled ? 'fast' : 'slow'
+        );
+      }
       if (input.resetPressed && gameState === 'driving' && physics) {
         physics.resetToRoad();
+        if (road) road.update(physics.s, true);
+        terrain.update(elapsedClock, physics.s, true);
         accumulator = 0;
         cameraRig.snap();
         hud.showSplitToast('RESET TO ROAD', 'info');
@@ -436,12 +580,12 @@ function main(): void {
       if (step !== lastBeepStep && step >= 1 && step <= 3) {
         lastBeepStep = step;
         hud.setCountdownText(`${step}`, false);
-        props.setStartLight(step === 1 ? 'amber' : 'red');
+        if (props) props.setStartLight(step === 1 ? 'amber' : 'red');
         audio.playBeep(440, 0.14);
       }
       if (countdownTimer <= 0) {
         gameState = 'driving';
-        props.setStartLight('green');
+        if (props) props.setStartLight('green');
         audio.playBeep(880, 0.28);
         hud.setCountdownText('GO!', true);
         hud.setState('driving', gameMode);
@@ -492,7 +636,7 @@ function main(): void {
         // Start stage timer only once player drives out and crosses start line on the road
         if (!stageTimerRunning && physics.s >= STAGE_START_LINE_S) {
           stageTimerRunning = true;
-          props.setStartLight('green');
+          if (props) props.setStartLight('green');
           hud.setTimerPrompt(false, gameMode);
           if (gameMode === 'stage') {
             audio.playBeep(880, 0.28);
@@ -504,40 +648,36 @@ function main(): void {
           stageTime += frameDt;
         }
 
-        // Sector checkpoints (S1, S2)
-        if (!sectorPassed[0] && physics.s >= track.sectorLengths[0]) {
-          sectorPassed[0] = true;
-          sectorTimes[0] = stageTime;
-          if (personalBest) {
-            const diff = stageTime - personalBest.sectors[0];
-            const sign = diff <= 0 ? '' : '+';
-            hud.showSplitToast(`S1  ${sign}${diff.toFixed(2)}s`, diff <= 0 ? 'fast' : 'slow');
-          } else {
-            hud.showSplitToast(`S1  ${stageTime.toFixed(2)}s`, 'info');
-          }
-        }
-        if (!sectorPassed[1] && physics.s >= track.sectorLengths[1]) {
-          sectorPassed[1] = true;
-          sectorTimes[1] = stageTime;
-          if (personalBest) {
-            const diff = stageTime - personalBest.sectors[1];
-            const sign = diff <= 0 ? '' : '+';
-            hud.showSplitToast(`S2  ${sign}${diff.toFixed(2)}s`, diff <= 0 ? 'fast' : 'slow');
-          } else {
-            hud.showSplitToast(`S2  ${stageTime.toFixed(2)}s`, 'info');
+        // 5-Zone checkpoints (Forest, Village/Beas, Hairpins, Atal Tunnel)
+        for (let z = 0; z < 4; z++) {
+          const cp = track.zoneCheckpoints[z];
+          if (cp && !sectorPassed[z] && physics.s >= cp.endS) {
+            sectorPassed[z] = true;
+            sectorTimes[z] = stageTime;
+            if (personalBest && personalBest.sectors[z] !== undefined) {
+              const diff = stageTime - personalBest.sectors[z];
+              const sign = diff <= 0 ? '' : '+';
+              hud.showSplitToast(
+                `${cp.shortName}  ${sign}${diff.toFixed(2)}s`,
+                diff <= 0 ? 'fast' : 'slow'
+              );
+            } else {
+              hud.showSplitToast(`${cp.name}  ${stageTime.toFixed(2)}s`, 'info');
+            }
           }
         }
 
         // Finish line
         if (physics.s >= track.totalLength) {
           if (gameMode === 'stage') {
-            sectorTimes[2] = stageTime;
+            sectorTimes[4] = stageTime;
             const record: StageRecord = {
               totalTime: stageTime,
-              sectors: [sectorTimes[0], sectorTimes[1], sectorTimes[2]],
+              sectors: [...sectorTimes],
               topSpeedKmh: physics.topSpeedKmh,
               longestDriftM: physics.longestDriftM,
               weather,
+              carId: activeCarId,
             };
             const isNewPb = !personalBest || record.totalTime < personalBest.totalTime;
             if (isNewPb) {
@@ -552,6 +692,8 @@ function main(): void {
             hud.showSplitToast('SUMMIT REACHED! PRESS R OR ESC', 'fast');
             ensureGasStationLoaded();
             physics.resetToStart();
+            if (road) road.update(0, true);
+            terrain.update(elapsedClock, 0, true);
             stageTimerRunning = false;
             stageTime = 0;
             accumulator = 0;
@@ -594,7 +736,8 @@ function main(): void {
         renderPose.heave,
         tel,
         elapsedClock,
-        car ? car.bodyGroup : null
+        car ? car.bodyGroup : null,
+        CAR_CATALOG[activeCarId]
       );
     }
     effects.update(
@@ -606,12 +749,13 @@ function main(): void {
       weather,
       elapsedClock
     );
-    atmosphere.update(frameDt, camera.position, renderPose.position, elapsedClock);
+    atmosphere.update(frameDt, camera.position, renderPose.position, elapsedClock, tel.inTunnel);
     if (gasStation && gasStation.isLoaded()) {
       gasStation.update(frameDt, elapsedClock);
     }
-    props.update(elapsedClock);
-    terrain.update(elapsedClock);
+    if (road) road.update(tel.s);
+    if (props) props.update(elapsedClock);
+    terrain.update(elapsedClock, tel.s);
 
     // Update procedural audio
     audio.update(
@@ -623,7 +767,16 @@ function main(): void {
     // Update DOM HUD & periodic 0.5 s physics log
     if (gameState === 'driving' || gameState === 'countdown') {
       const active = getActivePaceNote(paceNotes, tel.s, tel.speedMs);
-      hud.update(frameDt, tel, stageTime, active.note, active.distanceM);
+      hud.update(
+        frameDt,
+        tel,
+        stageTime,
+        active.note,
+        active.distanceM,
+        track,
+        renderPose.position.x,
+        renderPose.position.z
+      );
     }
     if (gameState === 'driving') {
       debugLogTimer += frameDt;
