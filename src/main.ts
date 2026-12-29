@@ -8,7 +8,7 @@ import { createAtmosphere } from './world/atmosphere';
 import { createPostProcessing } from './post/postProcessing';
 import { buildVegetation } from './world/vegetation';
 import { buildWorldProps } from './world/props';
-import { createInterpolatedPose, VehiclePhysics } from './vehicle/physics';
+import { createInterpolatedPose, initRapier, VehiclePhysics } from './vehicle/physics';
 import { loadCarModel, type CarModel } from './vehicle/carModel';
 import { loadGasStation, type GasStationAssets } from './world/gasStation';
 import { GAS_STATION_UNLOAD_S, STAGE_START_LINE_S } from './world/gasStationConfig';
@@ -81,8 +81,8 @@ function main(): void {
   const props = buildWorldProps(track);
   scene.add(props.group);
 
-  // Vehicle physics & tyre effects (GLB car loads asynchronously below)
-  const physics = new VehiclePhysics(track);
+  // Vehicle physics (initialized after Rapier WASM loads) & tyre effects
+  let physics: VehiclePhysics | null = null;
   const renderPose = createInterpolatedPose();
   let car: CarModel | null = null;
   let gasStation: GasStationAssets | null = null;
@@ -125,7 +125,7 @@ function main(): void {
     weather = w;
     atmosphere.setWeather(w);
     road.setWeather(w);
-    physics.setWeather(w);
+    if (physics) physics.setWeather(w);
     effects.setWeather(w);
     if (gasStation) gasStation.setWeather(w);
     post.setWeather(w);
@@ -137,7 +137,7 @@ function main(): void {
     loadGasStation(maxAnisotropy)
       .then((station) => {
         stationReloading = false;
-        if (physics.s > GAS_STATION_UNLOAD_S && gameState === 'driving' && stageTimerRunning) {
+        if (physics && physics.s > GAS_STATION_UNLOAD_S && gameState === 'driving' && stageTimerRunning) {
           station.dispose();
           return;
         }
@@ -185,7 +185,7 @@ function main(): void {
   };
 
   const startRun = (mode: GameMode, w: WeatherPreset, q: QualityPreset) => {
-    if (!car) return;
+    if (!car || !physics) return;
     audio.unlock();
     ensureGasStationLoaded();
     gameMode = mode;
@@ -253,7 +253,7 @@ function main(): void {
     onMainMenu: () => {
       gameState = 'title';
       ensureGasStationLoaded();
-      physics.resetToStart();
+      if (physics) physics.resetToStart();
       effects.clear();
       stageTimerRunning = false;
       resetFrameClock();
@@ -279,6 +279,7 @@ function main(): void {
   };
 
   Promise.all([
+    initRapier(),
     loadCarModel(maxAnisotropy, (pct) => {
       carPct = pct;
       updateCombinedProgress();
@@ -288,7 +289,9 @@ function main(): void {
       updateCombinedProgress();
     }),
   ])
-    .then(([loadedCar, loadedStation]) => {
+    .then(([, loadedCar, loadedStation]) => {
+      physics = new VehiclePhysics(track);
+      physics.setWeather(weather);
       car = loadedCar;
       gasStation = loadedStation;
       gasStation.setWeather(weather);
@@ -324,6 +327,7 @@ function main(): void {
 
   // Clean resource disposal on unload
   window.addEventListener('beforeunload', () => {
+    if (physics) physics.dispose();
     if (car) car.dispose();
     if (gasStation) gasStation.dispose();
     effects.dispose();
@@ -410,10 +414,10 @@ function main(): void {
         const mode = cameraRig.cycleDrivingMode();
         hud.setCameraLabel(mode);
       }
-      if (input.headlightsPressed) {
+      if (input.headlightsPressed && physics) {
         physics.headlightsOn = !physics.headlightsOn;
       }
-      if (input.resetPressed && gameState === 'driving') {
+      if (input.resetPressed && gameState === 'driving' && physics) {
         physics.resetToRoad();
         accumulator = 0;
         cameraRig.snap();
@@ -452,9 +456,13 @@ function main(): void {
       }
     }
 
-    // 1. Physics (120 Hz fixed step)
+    // 1. Physics (120 Hz fixed step via Rapier DynamicRayCastVehicleController)
     let alpha = 1;
-    if (car && (gameState === 'driving' || gameState === 'countdown' || gameState === 'intro')) {
+    if (
+      car &&
+      physics &&
+      (gameState === 'driving' || gameState === 'countdown' || gameState === 'intro')
+    ) {
       accumulator = Math.min(accumulator + frameDt, FIXED_DT * 6);
       while (accumulator >= FIXED_DT) {
         physics.step(FIXED_DT, input, gameState === 'driving');
@@ -553,6 +561,11 @@ function main(): void {
       }
     } else {
       accumulator = 0;
+    }
+
+    if (!physics) {
+      post.render();
+      return;
     }
 
     physics.getInterpolatedPose(alpha, renderPose);

@@ -19,6 +19,7 @@ interface WheelRig {
   steerPivot: THREE.Group;
   spinPivot: THREE.Group;
   isFront: boolean;
+  restY: number;
 }
 
 function createContactShadowTexture(): THREE.CanvasTexture {
@@ -602,7 +603,7 @@ export async function loadCarModel(
       }
     }
 
-    wheels.push({ steerPivot, spinPivot, isFront: def.isFront });
+    wheels.push({ steerPivot, spinPivot, isFront: def.isFront, restY: steerPivot.position.y });
   }
 
   if (wheels.length !== 4) {
@@ -684,12 +685,14 @@ export async function loadCarModel(
     root.position.copy(pose.position);
     root.quaternion.copy(pose.quaternion);
 
-    bodyGroup.position.y = pose.heave;
-    bodyGroup.rotation.set(pose.suspPitch, 0, pose.suspRoll);
+    // Rapier pose already carries real 4-wheel suspension heave, pitch, and roll
+    bodyGroup.position.set(0, 0, 0);
+    bodyGroup.rotation.set(0, 0, 0);
 
-    // Exact distance / radius wheel spin (0.371 m tyre radius) + visual front steering (32 deg -> 8 deg)
+    // Per-wheel vertical suspension travel + distance/radius wheel spin + front steering
     for (let i = 0; i < wheels.length; i++) {
       const w = wheels[i];
+      w.steerPivot.position.y = w.restY + (pose.wheelOffsetsY[i] ?? 0);
       w.spinPivot.rotation.x = pose.wheelSpin;
       if (w.isFront) {
         w.steerPivot.rotation.y = pose.visualSteerAngle;
