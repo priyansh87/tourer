@@ -342,7 +342,7 @@ export function buildWorldProps(track: TrackSpline): WorldProps {
   startGroup.add(topBeam);
 
   const startBannerTex = trackTex(
-    createBannerTexture('MANALI TOURER', 'SS1 · SOLANG HAIRPINS · 2.2 KM', '#f2b705')
+    createBannerTexture('DILLI – MANALI', 'EXPRESSWAY · NH-3 · 6.0 KM', '#f2b705')
   );
   const bannerWidth = Math.min(span - 0.6, 8.2);
   const crossBanner = new THREE.Mesh(
@@ -448,7 +448,7 @@ export function buildWorldProps(track: TrackSpline): WorldProps {
     post.position.set(xSide * fSpan * 0.5, 3.8, 0);
     finGroup.add(post);
   }
-  const finBannerTex = trackTex(createBannerTexture('STAGE FINISH', 'SOLANG ALPINE SUMMIT · 2,890M', '#32d97e'));
+  const finBannerTex = trackTex(createBannerTexture('EXPRESSWAY FINISH', 'MANALI VALLEY ARRIVAL · 6.0 KM', '#32d97e'));
   const fBanner = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(fSpan + 0.8, 1.85, 0.55)),
     trackMat(new THREE.MeshStandardMaterial({ map: finBannerTex, roughness: 0.55 }))

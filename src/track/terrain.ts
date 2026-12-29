@@ -196,15 +196,15 @@ function createTerrainGroundTextures(maxAnisotropy: number): {
 export function buildTerrain(track: TrackSpline, maxAnisotropy = 1): TerrainAssets {
   const group = new THREE.Group();
 
-  const marginX = 240;
-  const marginZ = 220;
+  const marginX = 200;
+  const marginZ = 200;
   const minX = Math.floor(track.boundsMin.x - marginX);
   const maxX = Math.ceil(track.boundsMax.x + marginX);
   const minZ = Math.floor(track.boundsMin.z - marginZ);
   const maxZ = Math.ceil(track.boundsMax.z + marginZ);
 
-  // Finer 5.0 m grid keeps road cut and shoulder transition crisp with zero overhang
-  const cellSize = 5.0;
+  // 6.0 m grid keeps vertex count fast across the 6.0 km expressway
+  const cellSize = 6.0;
   const cols = Math.floor((maxX - minX) / cellSize) + 1;
   const rows = Math.floor((maxZ - minZ) / cellSize) + 1;
 
@@ -216,8 +216,8 @@ export function buildTerrain(track: TrackSpline, maxAnisotropy = 1): TerrainAsse
   const indices: number[] = [];
 
   const getMacroMountain = (x: number, z: number): number => {
-    const baseClimb = smoothstep(-50, 2100, z) * 155;
-    const gorgeMask = smoothstep(80, -180, x) * (1 - smoothstep(700, 1250, z));
+    const baseClimb = smoothstep(-50, 6050, z) * 142;
+    const gorgeMask = smoothstep(80, -180, x) * (1 - smoothstep(2400, 4200, z));
     const gorgeDrop = gorgeMask * 68;
     const eastWall = smoothstep(90, 390, x) * 135;
     const ridge = (fbm(x * 0.0042 + 12.3, z * 0.0042 - 7.1, 4) - 0.35) * 92;
@@ -393,13 +393,14 @@ export function buildTerrain(track: TrackSpline, maxAnisotropy = 1): TerrainAsse
   terrainMesh.name = 'manali-terrain';
   group.add(terrainMesh);
 
-  // Shimmering Beas River meandering through the deep western gorge
-  const riverGeo = new THREE.PlaneGeometry(110, 1850, 8, 40);
+  // Shimmering Beas River meandering along the western corridor of the 6.0 km expressway
+  const riverLen = Math.max(2000, maxZ - minZ);
+  const riverGeo = new THREE.PlaneGeometry(110, riverLen, 8, 80);
   riverGeo.rotateX(-Math.PI / 2);
   const rPos = riverGeo.getAttribute('position') as THREE.BufferAttribute;
   for (let i = 0; i < rPos.count; i++) {
     const rz = rPos.getZ(i);
-    const wave = Math.sin(rz * 0.0085) * 32;
+    const wave = Math.sin(rz * 0.004) * 38;
     rPos.setX(i, rPos.getX(i) - 165 + wave);
   }
   riverGeo.computeVertexNormals();
@@ -413,14 +414,12 @@ export function buildTerrain(track: TrackSpline, maxAnisotropy = 1): TerrainAsse
     envMapIntensity: 1.8,
   });
   const riverMesh = new THREE.Mesh(riverGeo, riverMat);
-  riverMesh.position.set(0, -34, 650);
+  riverMesh.position.set(0, -34, (minZ + maxZ) * 0.5);
   group.add(riverMesh);
 
-  // Monumental Pir Panjal snow-capped mountain horizon ring encircling Manali
+  // Monumental Pir Panjal snow-capped flanking mountain walls & distant horizon peaks
   const peakRingGroup = new THREE.Group();
   const centerX = (minX + maxX) * 0.5;
-  const centerZ = (minZ + maxZ) * 0.55;
-  const peakCount = 26;
   const peakMat = new THREE.MeshStandardMaterial({
     vertexColors: true,
     roughness: 0.88,
@@ -428,16 +427,51 @@ export function buildTerrain(track: TrackSpline, maxAnisotropy = 1): TerrainAsse
     flatShading: true,
   });
   const peakGeos: THREE.BufferGeometry[] = [];
+  const peakSpecs: Array<{ px: number; pz: number; radius: number; height: number; seed: number }> = [];
 
-  for (let i = 0; i < peakCount; i++) {
-    const angle = (i / peakCount) * Math.PI * 2;
-    const dist = 1280 + (hash2(i, 7) - 0.5) * 340;
-    const px = centerX + Math.cos(angle) * dist;
-    const pz = centerZ + Math.sin(angle) * dist;
-    const radius = 340 + hash2(i, 19) * 260;
-    const height = 460 + hash2(i, 31) * 420 + (Math.sin(angle) > 0.1 ? 180 : 0);
+  // Flanking ranges along both sides of the entire 6.0 km expressway (never blocking the road)
+  const flankRows = 16;
+  for (let i = 0; i < flankRows; i++) {
+    const zBase = minZ - 400 + (i / (flankRows - 1)) * (maxZ - minZ + 1200);
+    for (let sideIdx = 0; sideIdx < 2; sideIdx++) {
+      const side = sideIdx === 0 ? -1 : 1;
+      const seed = i * 2 + sideIdx;
+      const lat = 620 + hash2(seed, 7) * 300;
+      peakSpecs.push({
+        px: centerX + side * lat,
+        pz: zBase + (hash2(seed, 13) - 0.5) * 180,
+        radius: 320 + hash2(seed, 19) * 210,
+        height: 440 + hash2(seed, 31) * 380 + (zBase > 3500 ? 120 : 0),
+        seed,
+      });
+    }
+  }
 
-    const cone = new THREE.ConeGeometry(radius, height, 7 + Math.floor(hash2(i, 3) * 4), 4);
+  // Far horizon peaks ahead (beyond 6.0 km Manali finish) & behind start
+  for (let i = 0; i < 6; i++) {
+    const seed = 100 + i;
+    peakSpecs.push({
+      px: centerX + (i - 2.5) * 420,
+      pz: maxZ + 950 + hash2(seed, 7) * 400,
+      radius: 380 + hash2(seed, 19) * 240,
+      height: 620 + hash2(seed, 31) * 420,
+      seed,
+    });
+  }
+  for (let i = 0; i < 4; i++) {
+    const seed = 140 + i;
+    peakSpecs.push({
+      px: centerX + (i - 1.5) * 460,
+      pz: minZ - 900 - hash2(seed, 7) * 260,
+      radius: 360 + hash2(seed, 19) * 220,
+      height: 520 + hash2(seed, 31) * 320,
+      seed,
+    });
+  }
+
+  for (let i = 0; i < peakSpecs.length; i++) {
+    const { px, pz, radius, height, seed } = peakSpecs[i];
+    const cone = new THREE.ConeGeometry(radius, height, 7 + Math.floor(hash2(seed, 3) * 4), 4);
     const cp = cone.getAttribute('position') as THREE.BufferAttribute;
     const cColors = new Float32Array(cp.count * 3);
 
@@ -446,7 +480,7 @@ export function buildTerrain(track: TrackSpline, maxAnisotropy = 1): TerrainAsse
       const vy = cp.getY(v);
       const vz = cp.getZ(v);
       const normH = (vy + height * 0.5) / height;
-      const jitter = (fbm(vx * 0.015 + i * 5.2, vz * 0.015 + i * 2.3, 2) - 0.5) * (1 - normH) * 140;
+      const jitter = (fbm(vx * 0.015 + seed * 5.2, vz * 0.015 + seed * 2.3, 2) - 0.5) * (1 - normH) * 140;
       cp.setX(v, vx + jitter);
       cp.setZ(v, vz + jitter * 0.8);
 

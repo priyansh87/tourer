@@ -53,8 +53,8 @@ export function buildVegetation(
     flatShading: true,
   });
 
-  // Generate candidate tree positions strictly outside road + shoulder + margin + crown radius
-  const maxTrees = 2600;
+  // Generate candidate tree positions evenly along the full 6.0 km expressway
+  const maxTrees = 4200;
   const treeMatrices: THREE.Matrix4[] = [];
   const treeColors: THREE.Color[] = [];
   const dummy = new THREE.Object3D();
@@ -62,7 +62,7 @@ export function buildVegetation(
   const samples = track.samples;
   for (let i = 0; i < samples.length && treeMatrices.length < maxTrees; i += 2) {
     const s = samples[i];
-    const density = s.elevation > 135 ? 1 : s.elevation > 105 ? 2 : 5;
+    const density = s.elevation > 130 ? 1 : s.elevation > 100 ? 2 : 3;
     for (let k = 0; k < density; k++) {
       if (treeMatrices.length >= maxTrees) break;
       const side = rand() < 0.5 ? 1 : -1;
@@ -156,13 +156,13 @@ export function buildVegetation(
     flatShading: true,
   });
 
-  const maxRocks = 950;
+  const maxRocks = 1400;
   const rockMatrices: THREE.Matrix4[] = [];
   const rockColors: THREE.Color[] = [];
 
   for (let i = 0; i < samples.length && rockMatrices.length < maxRocks; i += 3) {
     const s = samples[i];
-    const amt = s.elevation > 100 ? 3 : 2;
+    const amt = s.elevation > 100 ? 2 : 1;
     for (let k = 0; k < amt; k++) {
       if (rockMatrices.length >= maxRocks) break;
       const side = rand() < 0.5 ? 1 : -1;

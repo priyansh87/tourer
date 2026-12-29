@@ -153,9 +153,9 @@ export class GameHud {
       <!-- TITLE SCREEN -->
       <div class="title-overlay" id="title-overlay">
         <div class="title-header">
-          <div class="title-eyebrow">HIMACHAL SPECIAL STAGE · SS1</div>
+          <div class="title-eyebrow">NH-3 · DILLI–MANALI EXPRESSWAY</div>
           <div class="title-logo">MANALI<br/>TOURER</div>
-          <div class="title-sub">Solang Hairpins · 2.2 km · 2024 Aston Martin DB12</div>
+          <div class="title-sub">Dilli–Manali Expressway · 6.0 km · 2024 Aston Martin DB12</div>
         </div>
 
         <div class="title-controls-panel">
@@ -320,7 +320,7 @@ export class GameHud {
         <div class="ls-content">
           <div class="ls-eyebrow">HIMACHAL PRADESH · NH-3 · ALT 2,050 M</div>
           <div class="ls-title">MANALI<br/><span>TOURER</span></div>
-          <div class="ls-sub">SS1 · SOLANG HAIRPINS · 2024 ASTON MARTIN DB12</div>
+          <div class="ls-sub">NH-3 · DILLI–MANALI EXPRESSWAY · 2024 ASTON MARTIN DB12</div>
 
           <div class="ls-progress-panel">
             <div class="ls-top-row">
@@ -675,15 +675,15 @@ export class GameHud {
       <div class="tc-total">${formatTime(record.totalTime)}</div>
       <div class="tc-grid">
         <div class="tc-stat">
-          <div class="tc-stat-label">Sector 1 · Gorge</div>
+          <div class="tc-stat-label">Sector 1 · Valley</div>
           <div class="tc-stat-val">${formatTime(record.sectors[0])}</div>
         </div>
         <div class="tc-stat">
-          <div class="tc-stat-label">Sector 2 · Hairpins</div>
+          <div class="tc-stat-label">Sector 2 · Beas Gorge</div>
           <div class="tc-stat-val">${formatTime(record.sectors[1] - record.sectors[0])}</div>
         </div>
         <div class="tc-stat">
-          <div class="tc-stat-label">Sector 3 · Snowline</div>
+          <div class="tc-stat-label">Sector 3 · Manali Approach</div>
           <div class="tc-stat-val">${formatTime(record.sectors[2] - record.sectors[1])}</div>
         </div>
         <div class="tc-stat">

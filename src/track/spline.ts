@@ -86,7 +86,7 @@ export class TrackSpline {
   readonly samples: TrackSample[] = [];
   readonly totalLength: number;
   readonly startLengthOffset: number; // where s = 0 starts (past the -20m lead-in)
-  readonly sampleCount = 1200;
+  readonly sampleCount = 2000;
   readonly boundsMin = new THREE.Vector3(Infinity, Infinity, Infinity);
   readonly boundsMax = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
   readonly sectorLengths: [number, number, number];
@@ -208,9 +208,9 @@ export class TrackSpline {
       const right = new THREE.Vector3().crossVectors(tangent, up).normalize();
       const left = right.clone().negate();
 
-      // 2-lane mountain road: ~8.0 m wide (widens gently to 8.8 m on tight hairpins) + 1.6 m gravel shoulders
-      const hairpinBoost = smoothstep(0.016, 0.045, Math.abs(curv)) * 0.8;
-      const roadWidth = 8.0 + hairpinBoost;
+      // Starts at 8.0 m beside the gas station kerb/apron, then widens smoothly to a 10.4 m expressway
+      const expresswayBoost = smoothstep(25, 95, s) * 2.4;
+      const roadWidth = 8.0 + expresswayBoost;
       const shoulderWidth = 1.6;
 
       const isWetZone = sRaw >= wetStartS && sRaw <= wetEndS;
@@ -259,36 +259,12 @@ export class TrackSpline {
       sample: this.samples[0],
     };
 
-    // Deterministic road puddles for splash bursts & wet reflections
-    const puddlePlan: Array<{ s: number; latFrac: number; radius: number }> = [
-      { s: 34, latFrac: 0.0, radius: 1.95 },
-      { s: 82, latFrac: -0.20, radius: 1.75 },
-      { s: 148, latFrac: 0.22, radius: 2.05 },
-      { s: 235, latFrac: -0.14, radius: 1.85 },
-      { s: 330, latFrac: 0.26, radius: 1.90 },
-      { s: 440, latFrac: -0.24, radius: 2.10 },
-      { s: 560, latFrac: 0.16, radius: 1.80 },
-      { s: 675, latFrac: -0.18, radius: 2.05 },
-      { s: 790, latFrac: 0.20, radius: 1.90 },
-      { s: 910, latFrac: -0.06, radius: 2.25 },
-      { s: 985, latFrac: 0.22, radius: 2.15 },
-      { s: 1050, latFrac: -0.20, radius: 2.35 },
-      { s: 1120, latFrac: 0.08, radius: 2.25 },
-      { s: 1195, latFrac: -0.22, radius: 2.10 },
-      { s: 1270, latFrac: 0.18, radius: 2.20 },
-      { s: 1365, latFrac: -0.12, radius: 1.95 },
-      { s: 1490, latFrac: 0.24, radius: 1.85 },
-      { s: 1625, latFrac: -0.20, radius: 1.90 },
-      { s: 1765, latFrac: 0.14, radius: 1.75 },
-      { s: 1915, latFrac: -0.16, radius: 1.80 },
-    ];
-    for (let i = 0; i < puddlePlan.length; i++) {
-      const def = puddlePlan[i];
-      if (def.s >= this.totalLength - 35) continue;
-      const sample = this.getSampleAtS(def.s);
+    // Deterministic road puddles spanning the full 6.0 km expressway
+    for (let sPos = 34; sPos < this.totalLength - 40; sPos += 240) {
+      const sample = this.getSampleAtS(sPos);
       const halfRoad = sample.roadWidth * 0.5;
-      const clampedFrac = Math.max(-0.34, Math.min(0.34, def.latFrac));
-      const lat = clampedFrac * sample.roadWidth;
+      const latFrac = ((Math.round(sPos / 240) % 5) - 2) * 0.12;
+      const lat = latFrac * sample.roadWidth;
       const crownT = Math.abs(lat) / halfRoad;
       const crown = (1 - crownT * crownT * (3 - 2 * crownT)) * 0.025;
       const worldPos = sample.pos
@@ -298,7 +274,7 @@ export class TrackSpline {
       this.puddles.push({
         s: sample.s,
         lateralOffset: lat,
-        radius: def.radius,
+        radius: sample.isWetZone ? 2.35 : 1.9,
         worldPos,
         up: sample.up.clone(),
         inWetZone: sample.isWetZone,

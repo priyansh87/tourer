@@ -784,12 +784,15 @@ export class VehiclePhysics {
       this.colliding = true;
     }
 
-    // Detect wall contacts via Rapier contact pairs
+    // Detect actual wall contacts (ignore broadphase-only AABB overlaps with long wall trimeshes!)
     this.colliding = false;
     this.rapier.world.contactPairsWith(this.chassisCollider, (other) => {
-      if (this.rapier.wallColliderHandles.has(other.handle)) {
-        this.colliding = true;
-      }
+      if (!this.rapier.wallColliderHandles.has(other.handle)) return;
+      this.rapier.world.contactPair(this.chassisCollider, other, (manifold) => {
+        if (manifold.numSolverContacts() > 0) {
+          this.colliding = true;
+        }
+      });
     });
 
     const finalVLong =
