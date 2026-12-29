@@ -12,8 +12,10 @@ export interface SupraCarMesh {
   headlightL: THREE.SpotLight;
   headlightR: THREE.SpotLight;
   flameMesh: THREE.Mesh;
+  rearOpenEdgeCount: number;
   update(telemetry: VehicleTelemetry, pos: THREE.Vector3, time: number): void;
   setCockpitVisibility(inCockpit: boolean): void;
+  setWireframe(enabled: boolean): void;
   dispose(): void;
 }
 
@@ -26,11 +28,12 @@ interface LoftStation {
   roofHw: number;
 }
 
-// Preserved GT sedan body specification (x = 0 rear bumper, 4.95 nose; y = 0 ground)
+// Rear stations (x = 0..0.95) tuned for smooth monotone boot & crisp short ducktail lip;
+// all stations x >= 0.95 are preserved untouched.
 const RAW_STATIONS: LoftStation[] = [
-  { x: 0.00, hw: 0.80, lowY: 0.38, shY: 0.82, topY: 0.92, roofHw: 0.66 },
-  { x: 0.20, hw: 0.91, lowY: 0.28, shY: 0.90, topY: 1.02, roofHw: 0.74 },
-  { x: 0.60, hw: 0.96, lowY: 0.22, shY: 0.94, topY: 1.00, roofHw: 0.77 },
+  { x: 0.00, hw: 0.82, lowY: 0.34, shY: 0.85, topY: 1.012, roofHw: 0.68 },
+  { x: 0.14, hw: 0.89, lowY: 0.27, shY: 0.89, topY: 1.028, roofHw: 0.73 },
+  { x: 0.56, hw: 0.96, lowY: 0.21, shY: 0.935, topY: 1.005, roofHw: 0.76 },
   { x: 0.95, hw: 0.98, lowY: 0.20, shY: 0.95, topY: 1.04, roofHw: 0.75 },
   { x: 1.45, hw: 0.95, lowY: 0.16, shY: 0.90, topY: 1.24, roofHw: 0.65 },
   { x: 2.05, hw: 0.93, lowY: 0.14, shY: 0.88, topY: 1.36, roofHw: 0.62 },
@@ -495,53 +498,185 @@ function buildNoseWithGrilleOpening(ev: BodyEvaluator): {
   return { paintedGeo, recessGeo, backingGeo };
 }
 
-function buildEndClosure(ev: BodyEvaluator, xEnd: number, isNose: boolean): THREE.BufferGeometry {
-  const st = ev.stationAt(xEnd);
-  const uSegs = 28;
-  const vSegs = 14;
-  const positions = new Float32Array((uSegs + 1) * (vSegs + 1) * 3);
-  const indices: number[] = [];
+// Rear exhaust cutout constants (oval tips recessed INTO diffuser cutouts)
+const EXHAUST_X = 0.52;
+const EXHAUST_Y = 0.305;
+const EXHAUST_RX = 0.088;
+const EXHAUST_RY = 0.050;
 
-  for (let iu = 0; iu <= uSegs; iu++) {
-    const uSigned = -1 + (2 * iu) / uSegs;
+// Watertight rear assembly sharing exact x=0.00 perimeter vertices with lowerGeo & upperGeo.
+// Splits cleanly into upper painted fascia (with flat shallow recessed plate pocket)
+// and lower dark diffuser (with real oval exhaust cutouts). Zero holes, zero bulge.
+function buildWatertightRearAssembly(ev: BodyEvaluator): {
+  paintedGeo: THREE.BufferGeometry;
+  diffuserGeo: THREE.BufferGeometry;
+  plateBackZ: number;
+} {
+  const st0 = ev.stationAt(0.0);
+  const uCols = 44; // even so iu=22 is exact centerline
+  const lowerRows = 12; // matches buildLoftedStrip lowerGeo vSteps=12 exactly!
+  const upperRows = 6;
+  const totalRows = lowerRows + upperRows;
+  const splitRow = 3; // y ≈ 0.43 m separates dark diffuser from painted rear fascia
+
+  const posArr = new Float32Array((uCols + 1) * (totalRows + 1) * 3);
+  const edgeR = new THREE.Vector3();
+  const edgeL = new THREE.Vector3();
+  const topPt = new THREE.Vector3();
+  const shL = new THREE.Vector3();
+  const shR = new THREE.Vector3();
+
+  evalLowerPoint(ev, st0, 1.0, -1, shR);
+  evalLowerPoint(ev, st0, 1.0, 1, shL);
+
+  const flatPlateZ = ev.planZ(0.0, 0.0) + 0.028;
+
+  for (let iu = 0; iu <= uCols; iu++) {
+    const tU = iu / uCols; // 0 (right -X) -> 0.5 (center) -> 1 (left +X)
+    const uSigned = -1 + 2 * tU;
     const absU = Math.abs(uSigned);
-    const bulge = Math.sqrt(Math.max(0, 1 - absU * absU * 0.85)) * (isNose ? 0.04 : -0.045);
+    const side: 1 | -1 = uSigned >= 0 ? 1 : -1;
 
-    const w = st.hw * 0.94 * uSigned;
-    const topEdgeY = st.topY - (st.topY - st.shY) * absU * absU * 0.72;
-    const lowEdgeY = st.lowY + absU * absU * 0.04;
-    const zBase = ev.planZ(xEnd, absU);
+    // Exact shared top boot/ducktail edge matching upperGeo[i=0]
+    const vUpper = 1 - absU;
+    evalUpperPoint(ev, st0, vUpper, side, topPt);
 
-    for (let iv = 0; iv <= vSegs; iv++) {
-      const vt = iv / vSegs;
-      const y = lowEdgeY + (topEdgeY - lowEdgeY) * vt;
-      const vBulge = Math.sin(vt * Math.PI) * (isNose ? 0.035 : -0.042);
-      const z = zBase + bulge + vBulge;
-      const idx = (iu * (vSegs + 1) + iv) * 3;
-      positions[idx] = w * (0.94 + 0.06 * Math.sin(vt * Math.PI));
-      positions[idx + 1] = y;
-      positions[idx + 2] = z;
+    for (let iv = 0; iv <= totalRows; iv++) {
+      let px: number;
+      let py: number;
+      let pz: number;
+
+      if (iv <= lowerRows) {
+        const vLow = iv / lowerRows;
+        evalLowerPoint(ev, st0, vLow, -1, edgeR);
+        evalLowerPoint(ev, st0, vLow, 1, edgeL);
+
+        // Exact perimeter match at iu=0 and iu=uCols
+        px = edgeR.x + (edgeL.x - edgeR.x) * tU;
+        py = edgeR.y + (edgeL.y - edgeR.y) * tU;
+        const planEdgeU = Math.min(1, Math.abs(px) / Math.max(0.01, st0.hw));
+        pz = ev.planZ(0.0, planEdgeU);
+
+        // Shallow flat recessed license plate pocket (|x| <= 0.27 flat, ramping softly over 0.035m)
+        const ax = Math.abs(px);
+        const plateMaskX = 1 - smoothstep(0.275, 0.315, ax);
+        const plateMaskY =
+          smoothstep(0.475, 0.505, py) * (1 - smoothstep(0.640, 0.670, py));
+        const pocketT = plateMaskX * plateMaskY;
+        if (pocketT > 0.001) {
+          const recessedZ = Math.max(pz, flatPlateZ);
+          pz = pz + (recessedZ - pz) * pocketT;
+        }
+      } else {
+        // Upper painted band closing shoulder crest up to smooth boot/ducktail top edge
+        const vt = (iv - lowerRows) / upperRows;
+        const baseX = shR.x + (shL.x - shR.x) * tU;
+        const baseY = shR.y + (shL.y - shR.y) * tU;
+        const baseZ = ev.planZ(0.0, Math.min(1, Math.abs(baseX) / Math.max(0.01, st0.hw)));
+
+        px = baseX + (topPt.x - baseX) * vt;
+        py = baseY + (topPt.y - baseY) * vt;
+        pz = baseZ + (topPt.z - baseZ) * vt;
+      }
+
+      const idx = (iu * (totalRows + 1) + iv) * 3;
+      posArr[idx] = px;
+      posArr[idx + 1] = py;
+      posArr[idx + 2] = pz;
     }
   }
 
-  for (let iu = 0; iu < uSegs; iu++) {
-    for (let iv = 0; iv < vSegs; iv++) {
-      const a = iu * (vSegs + 1) + iv;
+  const paintIdx: number[] = [];
+  const diffIdx: number[] = [];
+
+  const inExhaustCutout = (ia: number, ib: number, ic: number): boolean => {
+    const cx = (posArr[ia * 3] + posArr[ib * 3] + posArr[ic * 3]) / 3;
+    const cy = (posArr[ia * 3 + 1] + posArr[ib * 3 + 1] + posArr[ic * 3 + 1]) / 3;
+    for (const side of [-1, 1] as const) {
+      const dx = (cx - side * EXHAUST_X) / EXHAUST_RX;
+      const dy = (cy - EXHAUST_Y) / EXHAUST_RY;
+      if (dx * dx + dy * dy < 0.96) return true;
+    }
+    return false;
+  };
+
+  for (let iu = 0; iu < uCols; iu++) {
+    for (let iv = 0; iv < totalRows; iv++) {
+      const a = iu * (totalRows + 1) + iv;
       const b = a + 1;
-      const c = (iu + 1) * (vSegs + 1) + iv;
+      const c = (iu + 1) * (totalRows + 1) + iv;
       const d = c + 1;
-      if (isNose) {
-        indices.push(a, c, b);
-        indices.push(b, c, d);
+      // CCW outward normal pointing -Z (rearward)
+      if (iv >= splitRow) {
+        paintIdx.push(a, b, c, b, d, c);
       } else {
-        indices.push(a, b, c);
-        indices.push(b, d, c);
+        if (!inExhaustCutout(a, b, c)) diffIdx.push(a, b, c);
+        if (!inExhaustCutout(b, d, c)) diffIdx.push(b, d, c);
       }
     }
   }
 
+  const paintedGeo = new THREE.BufferGeometry();
+  paintedGeo.setAttribute('position', new THREE.BufferAttribute(posArr.slice(), 3));
+  paintedGeo.setIndex(paintIdx);
+  paintedGeo.computeVertexNormals();
+
+  const diffuserGeo = new THREE.BufferGeometry();
+  diffuserGeo.setAttribute('position', new THREE.BufferAttribute(posArr.slice(), 3));
+  diffuserGeo.setIndex(diffIdx);
+  diffuserGeo.computeVertexNormals();
+
+  return { paintedGeo, diffuserGeo, plateBackZ: flatPlateZ };
+}
+
+// Closes the rear lower haunch underbody & bulkhead behind the rear wheel arch (zero hole!)
+function buildRearArchClosingPanels(ev: BodyEvaluator): THREE.BufferGeometry {
+  const xEnd = ARCH_X_REAR - ARCH_RADIUS;
+  const steps = 16;
+  const positions: number[] = [];
+  const indices: number[] = [];
+  const p = new THREE.Vector3();
+
+  for (const side of [1, -1] as const) {
+    const baseVert = positions.length / 3;
+    // Underbody tray connecting lowerGeo(x, v=0) inward to X=0 along x=0..0.535
+    for (let i = 0; i <= steps; i++) {
+      const x = (xEnd * i) / steps;
+      evalLowerPoint(ev, ev.stationAt(x), 0.0, side, p);
+      positions.push(p.x, p.y, p.z);
+      positions.push(0, p.y, ev.planZ(x, 0.0));
+    }
+    for (let i = 0; i < steps; i++) {
+      const a = baseVert + i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      if (side === 1) indices.push(a, c, b, b, c, d);
+      else indices.push(a, b, c, b, d, c);
+    }
+
+    // Rear wheel-well vertical inner splash wall closing arch exit behind tyre
+    const wallBase = positions.length / 3;
+    const wallSteps = 10;
+    const stEnd = ev.stationAt(xEnd);
+    for (let j = 0; j <= wallSteps; j++) {
+      const v = j / wallSteps;
+      evalLowerPoint(ev, stEnd, v, side, p);
+      positions.push(p.x, p.y, p.z);
+      positions.push(side * 0.50, p.y, ARCH_X_REAR + Z_SHIFT - ARCH_RADIUS * 0.92);
+    }
+    for (let j = 0; j < wallSteps; j++) {
+      const a = wallBase + j * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      if (side === 1) indices.push(a, b, c, b, d, c);
+      else indices.push(a, c, b, b, c, d);
+    }
+  }
+
   const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geo.setIndex(indices);
   geo.computeVertexNormals();
   return geo;
@@ -721,53 +856,58 @@ function buildFlushHeadlightPatch(
   return geo;
 }
 
-// Wraparound rear light blade wrapping across rear face & onto both haunches
-function buildWraparoundTailBlade(
+// Continuous slim rear light bar in recessed dark housing following exact rear surface
+// Offset strictly outward along surface normal (+3 mm housing, +5 mm LED strip) to stop z-fighting.
+function buildContinuousRearLightBar(
   ev: BodyEvaluator,
   yCenter: number,
   halfHeight: number,
-  zOut: number
+  outOffset: number
 ): THREE.BufferGeometry {
-  const segs = 44;
+  const segs = 56;
   const positions = new Float32Array((segs + 1) * 2 * 3);
   const indices: number[] = [];
   const tmp = new THREE.Vector3();
+  const nTmp = new THREE.Vector3();
+  const st0 = ev.stationAt(0.0);
 
   for (let i = 0; i <= segs; i++) {
     const t = i / segs;
     let xPos: number;
-    let yOff = 0;
+    let yPos = yCenter;
     let zPos: number;
 
-    if (t < 0.16) {
-      const wt = 1 - t / 0.16;
-      const sx = wt * 0.36;
-      evalLowerPoint(ev, ev.stationAt(sx), 0.90, -1, tmp);
-      xPos = tmp.x - 0.012;
-      zPos = tmp.z - 0.015;
-      yOff = wt * 0.015;
-    } else if (t > 0.84) {
-      const wt = (t - 0.84) / 0.16;
-      const sx = wt * 0.36;
-      evalLowerPoint(ev, ev.stationAt(sx), 0.90, 1, tmp);
-      xPos = tmp.x + 0.012;
-      zPos = tmp.z - 0.015;
-      yOff = wt * 0.015;
+    if (t < 0.12) {
+      // Right rear haunch wrap (x_spec 0.24 -> 0.00)
+      const wt = 1 - t / 0.12;
+      const sx = wt * 0.24;
+      evalSurfacePointAndNormal(ev, evalLowerPoint, sx, 0.89, -1, tmp, nTmp);
+      xPos = tmp.x + nTmp.x * outOffset;
+      yPos = tmp.y + nTmp.y * outOffset;
+      zPos = tmp.z + nTmp.z * outOffset;
+    } else if (t > 0.88) {
+      // Left rear haunch wrap (x_spec 0.00 -> 0.24)
+      const wt = (t - 0.88) / 0.12;
+      const sx = wt * 0.24;
+      evalSurfacePointAndNormal(ev, evalLowerPoint, sx, 0.89, 1, tmp, nTmp);
+      xPos = tmp.x + nTmp.x * outOffset;
+      yPos = tmp.y + nTmp.y * outOffset;
+      zPos = tmp.z + nTmp.z * outOffset;
     } else {
-      const rt = (t - 0.16) / 0.68;
-      const uSigned = -1 + 2 * rt;
+      // Across exact curved rear face (uSigned -1 .. +1)
+      const rt = (t - 0.12) / 0.76;
+      const uSigned = -0.985 + 1.97 * rt;
       const absU = Math.abs(uSigned);
-      const st = ev.stationAt(0.02);
-      xPos = st.hw * 0.96 * uSigned;
-      zPos = ev.planZ(0.0, absU) - zOut - (1 - absU * absU) * 0.04;
+      xPos = st0.hw * 0.948 * uSigned;
+      zPos = ev.planZ(0.0, absU) - outOffset;
     }
 
     const idx = i * 2 * 3;
     positions[idx] = xPos;
-    positions[idx + 1] = yCenter + yOff - halfHeight;
+    positions[idx + 1] = yPos - halfHeight;
     positions[idx + 2] = zPos;
     positions[idx + 3] = xPos;
-    positions[idx + 4] = yCenter + yOff + halfHeight;
+    positions[idx + 4] = yPos + halfHeight;
     positions[idx + 5] = zPos;
   }
 
@@ -786,48 +926,36 @@ function buildWraparoundTailBlade(
   return geo;
 }
 
-function buildCurvedFasciaStrip(
-  ev: BodyEvaluator,
-  xBase: number,
-  yBottom: number,
-  yTop: number,
-  uMax: number,
-  zOffset: number
-): THREE.BufferGeometry {
-  const st = ev.stationAt(xBase);
-  const uSegs = 24;
-  const positions = new Float32Array((uSegs + 1) * 2 * 3);
-  const indices: number[] = [];
+// Quantized boundary-edge audit across the rear assembly (0.5 mm weld tolerance)
+function auditRearOpenEdges(geometries: THREE.BufferGeometry[]): number {
+  const edgeCounts = new Map<string, number>();
+  const q = (v: number): number => Math.round(v * 2000);
+  const vKey = (pos: THREE.BufferAttribute, idx: number): string =>
+    `${q(pos.getX(idx))},${q(pos.getY(idx))},${q(pos.getZ(idx))}`;
 
-  for (let i = 0; i <= uSegs; i++) {
-    const t = i / uSegs;
-    const uSigned = -uMax + 2 * uMax * t;
-    const absU = Math.abs(uSigned);
-    const x = st.hw * 0.94 * uSigned;
-    const z = ev.planZ(xBase, absU) + zOffset;
-
-    const i0 = i * 2 * 3;
-    positions[i0] = x;
-    positions[i0 + 1] = yBottom;
-    positions[i0 + 2] = z;
-    positions[i0 + 3] = x;
-    positions[i0 + 4] = yTop;
-    positions[i0 + 5] = z;
+  for (const geo of geometries) {
+    const pos = geo.getAttribute('position') as THREE.BufferAttribute;
+    const index = geo.getIndex();
+    if (!index) continue;
+    for (let t = 0; t < index.count; t += 3) {
+      const a = index.getX(t);
+      const b = index.getX(t + 1);
+      const c = index.getX(t + 2);
+      const pairs: Array<[number, number]> = [[a, b], [b, c], [c, a]];
+      for (const [i0, i1] of pairs) {
+        const k0 = vKey(pos, i0);
+        const k1 = vKey(pos, i1);
+        const ek = k0 < k1 ? `${k0}|${k1}` : `${k1}|${k0}`;
+        edgeCounts.set(ek, (edgeCounts.get(ek) ?? 0) + 1);
+      }
+    }
   }
 
-  for (let i = 0; i < uSegs; i++) {
-    const a = i * 2;
-    const b = a + 1;
-    const c = a + 2;
-    const d = a + 3;
-    indices.push(a, b, c, b, d, c);
+  let open = 0;
+  for (const count of edgeCounts.values()) {
+    if (count === 1) open++;
   }
-
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geo.setIndex(indices);
-  geo.computeVertexNormals();
-  return geo;
+  return open;
 }
 
 // Curved flush glass strip offset outward along EXACT loft normal
@@ -1118,11 +1246,28 @@ export function buildSupraCar(): SupraCarMesh {
     exteriorShell.add(upperMesh);
   }
 
-  // Curved rear face closure
-  const rearCap = new THREE.Mesh(trackGeo(buildEndClosure(ev, 0.0, false)), paintMat);
-  rearCap.castShadow = true;
-  rearCap.receiveShadow = true;
-  exteriorShell.add(rearCap);
+  // Watertight rear assembly sharing exact x=0.00 perimeter edges with body loft
+  const rearAssy = buildWatertightRearAssembly(ev);
+  const rearPaintedMesh = new THREE.Mesh(trackGeo(rearAssy.paintedGeo), paintMat);
+  rearPaintedMesh.castShadow = true;
+  rearPaintedMesh.receiveShadow = true;
+  exteriorShell.add(rearPaintedMesh);
+
+  const rearDiffuserMesh = new THREE.Mesh(trackGeo(rearAssy.diffuserGeo), darkTrimMat);
+  rearDiffuserMesh.receiveShadow = true;
+  exteriorShell.add(rearDiffuserMesh);
+
+  // Close gap behind rear wheel arch blending seamlessly into bumper
+  const rearArchCloseGeo = trackGeo(buildRearArchClosingPanels(ev));
+  const rearArchCloseMesh = new THREE.Mesh(rearArchCloseGeo, wheelWellMat);
+  exteriorShell.add(rearArchCloseMesh);
+
+  // Audit rear seam manifold edges
+  const rearOpenEdgeCount = auditRearOpenEdges([
+    rearAssy.paintedGeo,
+    rearAssy.diffuserGeo,
+    rearArchCloseGeo,
+  ]);
 
   // Curved nose closure WITH genuine cutout opening for recessed hexagonal grille
   const nose = buildNoseWithGrilleOpening(ev);
@@ -1352,36 +1497,24 @@ export function buildSupraCar(): SupraCarMesh {
     exteriorShell.add(mirrorGroup);
   }
 
-  // --- 5. Rear (preserved wraparound blade, recessed plate, 4-fin diffuser, dual oval exhausts) ---
-  exteriorShell.add(new THREE.Mesh(trackGeo(buildWraparoundTailBlade(ev, 0.835, 0.044, 0.045)), smokedTailMat));
+  // --- 5. Rebuilt Rear: Continuous Thin Light Bar (+5mm), Flat Recessed Plate, 4 Fins, 3cm Oval Exhausts ---
+  exteriorShell.add(
+    new THREE.Mesh(trackGeo(buildContinuousRearLightBar(ev, 0.805, 0.028, 0.003)), smokedTailMat)
+  );
 
   const brakeLightMat = trackMat(
     new THREE.MeshStandardMaterial({
-      color: 0xcc1616,
+      color: 0xcc1414,
       emissive: 0xff1616,
-      emissiveIntensity: 1.25,
+      emissiveIntensity: 1.4,
       roughness: 0.18,
     })
   );
-  exteriorShell.add(new THREE.Mesh(trackGeo(buildWraparoundTailBlade(ev, 0.838, 0.013, 0.056)), brakeLightMat));
+  exteriorShell.add(
+    new THREE.Mesh(trackGeo(buildContinuousRearLightBar(ev, 0.805, 0.009, 0.005)), brakeLightMat)
+  );
 
-  const elemGeo = trackGeo(new THREE.BoxGeometry(0.052, 0.028, 0.014));
-  const rearSt = ev.stationAt(0.0);
-  for (const side of [1, -1] as const) {
-    for (let k = 0; k < 6; k++) {
-      const uSigned = side * (0.28 + k * 0.115);
-      const absU = Math.abs(uSigned);
-      const elem = new THREE.Mesh(elemGeo, brakeLightMat);
-      elem.position.set(rearSt.hw * 0.94 * uSigned, 0.822, ev.planZ(0.0, absU) - 0.058 - (1 - absU * absU) * 0.04);
-      elem.rotation.y = side * absU * 0.22;
-      exteriorShell.add(elem);
-    }
-  }
-
-  const pocketBack = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.68, 0.22, 0.06)), darkTrimMat);
-  pocketBack.position.set(0, 0.56, ev.planZ(0.0, 0) - 0.03);
-  exteriorShell.add(pocketBack);
-
+  // Flat centered number plate inside shallow flat recess
   const pCanvas = document.createElement('canvas');
   pCanvas.width = 256;
   pCanvas.height = 64;
@@ -1399,41 +1532,43 @@ export function buildSupraCar(): SupraCarMesh {
   const plateTex = trackTex(new THREE.CanvasTexture(pCanvas));
   plateTex.colorSpace = THREE.SRGBColorSpace;
   const plateMesh = new THREE.Mesh(
-    trackGeo(new THREE.PlaneGeometry(0.56, 0.14)),
+    trackGeo(new THREE.PlaneGeometry(0.50, 0.125)),
     trackMat(new THREE.MeshBasicMaterial({ map: plateTex }))
   );
   plateMesh.rotation.y = Math.PI;
-  plateMesh.position.set(0, 0.56, ev.planZ(0.0, 0) - 0.062);
+  plateMesh.position.set(0, 0.57, rearAssy.plateBackZ - 0.004);
   exteriorShell.add(plateMesh);
 
-  exteriorShell.add(new THREE.Mesh(trackGeo(buildCurvedFasciaStrip(ev, 0.02, 0.22, 0.39, 0.84, -0.055)), darkTrimMat));
-
-  const finGeo = trackGeo(new THREE.BoxGeometry(0.024, 0.155, 0.18));
-  for (const fx of [-0.40, -0.15, 0.15, 0.40]) {
+  // 4 thin vertical diffuser fins anchored into lower dark diffuser surface
+  const rearSt = ev.stationAt(0.0);
+  const finGeo = trackGeo(new THREE.BoxGeometry(0.015, 0.14, 0.11));
+  for (const fx of [-0.32, -0.11, 0.11, 0.32]) {
     const fin = new THREE.Mesh(finGeo, darkTrimMat);
-    fin.position.set(fx, 0.295, ev.planZ(0.02, Math.abs(fx) / 0.8) - 0.02);
-    fin.rotation.x = 0.12;
+    const finZ = ev.planZ(0.0, Math.abs(fx) / rearSt.hw);
+    fin.position.set(fx, 0.30, finZ + 0.018);
     exteriorShell.add(fin);
   }
 
+  // Two oval exhaust tips set INTO diffuser cutouts, protruding strictly 3 cm (0.03 m)
   const exhaustOuterMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xaab4be, metalness: 0.92, roughness: 0.22 }));
-  const exhaustInnerMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x030304 }));
-  const exhaustRingGeo = trackGeo(new THREE.TorusGeometry(0.066, 0.012, 10, 22));
-  const exhaustTubeGeo = trackGeo(new THREE.CylinderGeometry(0.062, 0.056, 0.24, 18, 1, true));
+  const exhaustInnerMat = trackMat(new THREE.MeshBasicMaterial({ color: 0x030304, side: THREE.DoubleSide }));
+  const exhaustRingGeo = trackGeo(new THREE.TorusGeometry(0.056, 0.009, 10, 26));
+  const exhaustTubeGeo = trackGeo(new THREE.CylinderGeometry(0.054, 0.050, 0.24, 22, 1, true));
   exhaustTubeGeo.rotateX(Math.PI / 2);
-  const exhaustBaffleGeo = trackGeo(new THREE.CircleGeometry(0.056, 16));
+  const exhaustBaffleGeo = trackGeo(new THREE.CircleGeometry(0.050, 20));
 
   for (const side of [1, -1] as const) {
-    const exX = side * 0.58;
+    const exX = side * EXHAUST_X;
+    const cutoutZ = ev.planZ(0.0, Math.abs(exX) / rearSt.hw);
     const exGroup = new THREE.Group();
-    exGroup.position.set(exX, 0.305, ev.planZ(0.0, Math.abs(exX) / rearSt.hw) - 0.075);
-    exGroup.scale.set(1.42, 0.86, 1.0);
+    exGroup.position.set(exX, EXHAUST_Y, cutoutZ - 0.03); // protrudes strictly 3 cm rearward!
+    exGroup.scale.set(1.48, 0.85, 1.0);
     exGroup.add(new THREE.Mesh(exhaustRingGeo, exhaustOuterMat));
     const bore = new THREE.Mesh(exhaustTubeGeo, exhaustInnerMat);
-    bore.position.z = 0.11;
+    bore.position.z = 0.12;
     const baffle = new THREE.Mesh(exhaustBaffleGeo, exhaustInnerMat);
     baffle.rotation.y = Math.PI;
-    baffle.position.z = 0.22;
+    baffle.position.z = 0.23;
     exGroup.add(bore, baffle);
     exteriorShell.add(exGroup);
   }
@@ -1447,10 +1582,10 @@ export function buildSupraCar(): SupraCarMesh {
       depthWrite: false,
     })
   );
-  const flameGeo = trackGeo(new THREE.ConeGeometry(0.10, 0.52, 8));
+  const flameGeo = trackGeo(new THREE.ConeGeometry(0.085, 0.44, 8));
   flameGeo.rotateX(-Math.PI / 2);
   const flameMesh = new THREE.Mesh(flameGeo, flameMat);
-  flameMesh.position.set(0.58, 0.305, ev.planZ(0.0, 0.72) - 0.32);
+  flameMesh.position.set(EXHAUST_X, EXHAUST_Y, ev.planZ(0.0, EXHAUST_X / rearSt.hw) - 0.25);
   exteriorShell.add(flameMesh);
 
   // --- 6. Hollow Tyres + Bright Alloy 10 Twin-Spoke Rims w/ Depth, Disc & Red Caliper ---
@@ -1615,7 +1750,7 @@ export function buildSupraCar(): SupraCarMesh {
       if (sg) sg.rotation.x = wheelAngle;
     }
 
-    brakeLightMat.emissiveIntensity = telemetry.braking ? 4.0 : telemetry.headlightsOn ? 1.25 : 0.4;
+    brakeLightMat.emissiveIntensity = telemetry.braking ? 4.2 : telemetry.headlightsOn ? 1.4 : 0.45;
     hlLedMat.emissiveIntensity = telemetry.headlightsOn ? 2.6 : 0.15;
     projLensMat.emissiveIntensity = telemetry.headlightsOn ? 1.8 : 0.05;
     headlightL.visible = telemetry.headlightsOn;
@@ -1637,6 +1772,14 @@ export function buildSupraCar(): SupraCarMesh {
     for (const w of rearWheels) w.visible = !inCockpit;
   };
 
+  const setWireframe = (enabled: boolean) => {
+    paintMat.wireframe = enabled;
+    darkTrimMat.wireframe = enabled;
+    glassMat.wireframe = enabled;
+    smokedTailMat.wireframe = enabled;
+    glossBlackMat.wireframe = enabled;
+  };
+
   const dispose = () => {
     for (const g of disposableGeos) g.dispose();
     for (const m of disposableMats) m.dispose();
@@ -1654,8 +1797,10 @@ export function buildSupraCar(): SupraCarMesh {
     headlightL,
     headlightR,
     flameMesh,
+    rearOpenEdgeCount,
     update,
     setCockpitVisibility,
+    setWireframe,
     dispose,
   };
 }

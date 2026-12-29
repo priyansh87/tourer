@@ -155,6 +155,15 @@ function main(): void {
     hud.setState(gameState, gameMode);
   };
 
+  let wireframeOn = false;
+  const toggleWireframe = () => {
+    wireframeOn = !wireframeOn;
+    car.setWireframe(wireframeOn);
+    hud.setWireframeActive(wireframeOn);
+  };
+
+  console.info(`[GT Sedan Rear Audit] Open boundary edges across rear sub-meshes: ${car.rearOpenEdgeCount}`);
+
   const hud = new GameHud(hudRoot, {
     onStart: startRun,
     onWeatherChange: (w) => {
@@ -166,6 +175,7 @@ function main(): void {
     onOrbitViewChange: (view) => {
       cameraRig.setOrbitView(view);
     },
+    onToggleWireframe: toggleWireframe,
     onCycleCamera: () => {
       if (gameState === 'title') return;
       const mode = cameraRig.cycleDrivingMode();
@@ -216,15 +226,20 @@ function main(): void {
     renderer.dispose();
   });
 
-  // Number keys 1–5 switch acceptance orbit views on the Title screen
+  // Number keys 1–6 switch acceptance orbit views; V toggles wireframe
   const orbitKeyMap: Record<string, OrbitView> = {
     Digit1: 'auto',
     Digit2: 'side',
     Digit3: 'rear',
-    Digit4: 'front',
-    Digit5: 'top',
+    Digit4: 'rear34',
+    Digit5: 'front',
+    Digit6: 'top',
   };
   window.addEventListener('keydown', (e) => {
+    if (e.code === 'KeyV') {
+      toggleWireframe();
+      return;
+    }
     if (gameState !== 'title') return;
     const view = orbitKeyMap[e.code];
     if (view) {

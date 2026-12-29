@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { CameraMode, VehicleTelemetry } from '../types';
 
-export type OrbitView = 'auto' | 'side' | 'rear' | 'front' | 'top';
+export type OrbitView = 'auto' | 'side' | 'rear' | 'rear34' | 'front' | 'top';
 
 export class CameraRig {
   mode: CameraMode = 'orbit';
@@ -81,9 +81,17 @@ export class CameraRig {
       } else if (this.orbitView === 'rear') {
         this.desiredPos
           .copy(carPos)
-          .addScaledVector(this.fwd, -4.85)
-          .addScaledVector(this.upVec, 1.02);
-        this.desiredLook.set(carPos.x, carPos.y + 0.64, carPos.z);
+          .addScaledVector(this.fwd, -4.75)
+          .addScaledVector(this.upVec, 0.94);
+        this.desiredLook.set(carPos.x, carPos.y + 0.62, carPos.z);
+        this.camera.fov += (44 - this.camera.fov) * Math.min(1, dt * 6);
+      } else if (this.orbitView === 'rear34') {
+        this.desiredPos
+          .copy(carPos)
+          .addScaledVector(this.fwd, -4.15)
+          .addScaledVector(this.left, 2.55)
+          .addScaledVector(this.upVec, 1.18);
+        this.desiredLook.set(carPos.x, carPos.y + 0.64, carPos.z - 0.65);
         this.camera.fov += (46 - this.camera.fov) * Math.min(1, dt * 6);
       } else if (this.orbitView === 'front') {
         this.desiredPos

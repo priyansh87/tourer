@@ -17,6 +17,7 @@ export interface HudCallbacks {
   onWeatherChange: (weather: WeatherPreset) => void;
   onQualityChange: (quality: QualityPreset) => void;
   onOrbitViewChange: (view: OrbitView) => void;
+  onToggleWireframe: () => void;
   onCycleCamera: () => void;
   onToggleMute: () => void;
   onResume: () => void;
@@ -165,8 +166,10 @@ export class GameHud {
             <button class="pill-btn active" data-view="auto">Orbit</button>
             <button class="pill-btn" data-view="side">Side</button>
             <button class="pill-btn" data-view="rear">Rear</button>
+            <button class="pill-btn" data-view="rear34">Rear 3/4</button>
             <button class="pill-btn" data-view="front">Front</button>
             <button class="pill-btn" data-view="top">Top</button>
+            <button class="pill-btn" id="wireframe-btn">Wire</button>
           </div>
         </div>
       </div>
@@ -296,12 +299,16 @@ export class GameHud {
     });
 
     // Wire orbit view acceptance pills
-    this.root.querySelectorAll('#orbit-view-pills .pill-btn').forEach((btn) => {
+    this.root.querySelectorAll('#orbit-view-pills .pill-btn[data-view]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const view = (btn as HTMLElement).dataset.view as OrbitView;
         this.setOrbitViewActive(view);
         this.cb.onOrbitViewChange(view);
       });
+    });
+
+    this.root.querySelector('#wireframe-btn')!.addEventListener('click', () => {
+      this.cb.onToggleWireframe();
     });
 
     // Wire weather pills
@@ -353,9 +360,14 @@ export class GameHud {
   }
 
   setOrbitViewActive(view: OrbitView): void {
-    this.root.querySelectorAll('#orbit-view-pills .pill-btn').forEach((b) => {
+    this.root.querySelectorAll('#orbit-view-pills .pill-btn[data-view]').forEach((b) => {
       b.classList.toggle('active', (b as HTMLElement).dataset.view === view);
     });
+  }
+
+  setWireframeActive(enabled: boolean): void {
+    const btn = this.root.querySelector('#wireframe-btn');
+    if (btn) btn.classList.toggle('active', enabled);
   }
 
   setPersonalBest(pb: StageRecord | null): void {
