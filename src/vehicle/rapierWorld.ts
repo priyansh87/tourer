@@ -1,6 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import type { TrackSpline } from '../track/spline';
 import { CHUNK_LENGTH_M } from '../track/roadMesh';
+import { APARTMENT_COMPLEXES, findComplexAtS } from '../track/trackData';
 import {
   GAS_STATION_COLLIDERS,
   GAS_STATION_FORECOURT_PAD,
@@ -36,6 +37,13 @@ function buildWallRibbonForSpan(
     const s = samples[i];
     // Leave gas station exit apron wide open on the -X (right) side
     if (side === -1 && s.s >= -26.0 && s.s <= 18.0) {
+      segVertBase = -1;
+      continue;
+    }
+
+    // Leave drive-in apartment complex driveways wide open
+    const cpx = findComplexAtS(s.s);
+    if (cpx && cpx.side === side && s.s >= cpx.sStart + 4.0 && s.s <= cpx.sEnd - 4.0) {
       segVertBase = -1;
       continue;
     }
@@ -252,6 +260,95 @@ export function createRapierTrackWorld(track: TrackSpline): RapierTrackWorld {
       );
       wallColliderHandles.add(c.handle);
       colliders.push(c);
+    }
+
+    // 3. Drive-in apartment complex courtyard ground, perimeter walls & solid building colliders
+    const chunkStartS = chunkIdx * CHUNK_LENGTH_M;
+    const chunkEndS = chunkStartS + CHUNK_LENGTH_M;
+    for (let ci = 0; ci < APARTMENT_COMPLEXES.length; ci++) {
+      const cpx = APARTMENT_COMPLEXES[ci];
+      const sMid = (cpx.sStart + cpx.sEnd) * 0.5;
+      if (sMid < chunkStartS || sMid >= chunkEndS) continue;
+
+      const ms = track.getSampleAtS(sMid);
+      const halfRoad = ms.roadWidth * 0.5;
+      const len = cpx.sEnd - cpx.sStart;
+      const depth = cpx.depthM;
+      const roadYaw = Math.atan2(ms.tangent.x, ms.tangent.z);
+      const halfY = roadYaw * 0.5;
+      const qYaw = { x: 0, y: Math.sin(halfY), z: 0, w: Math.cos(halfY) };
+      const sinY = Math.sin(roadYaw);
+      const cosY = Math.cos(roadYaw);
+      // Basis vectors matching atan2(tangent.x, tangent.z): +Z = forward, +X = left
+      const fwdX = sinY;
+      const fwdZ = cosY;
+      const leftX = cosY;
+      const leftZ = -sinY;
+
+      // Ground courtyard pad flush with road edge at ms.pos.y + 0.03
+      const padCenterOut = halfRoad + depth * 0.5 + 0.5;
+      const padX = ms.pos.x + leftX * cpx.side * padCenterOut;
+      const padZ = ms.pos.z + leftZ * cpx.side * padCenterOut;
+      const padCol = world.createCollider(
+        RAPIER.ColliderDesc.cuboid((depth + 2.0) * 0.5, 0.5, (len + 2.0) * 0.5)
+          .setTranslation(padX, ms.pos.y + 0.03 - 0.5, padZ)
+          .setRotation(qYaw)
+          .setFriction(1.0)
+          .setRestitution(0.0)
+      );
+      groundColliderHandles.add(padCol.handle);
+      colliders.push(padCol);
+
+      // Back boundary wall + 2 flanking side walls (leaving road entrance completely open)
+      const backOut = halfRoad + depth + 0.6;
+      const backCol = world.createCollider(
+        RAPIER.ColliderDesc.cuboid(0.5, 2.5, (len + 1.0) * 0.5)
+          .setTranslation(
+            ms.pos.x + leftX * cpx.side * backOut,
+            ms.pos.y + 2.0,
+            ms.pos.z + leftZ * cpx.side * backOut
+          )
+          .setRotation(qYaw)
+          .setFriction(0.12)
+          .setRestitution(0.14)
+      );
+      wallColliderHandles.add(backCol.handle);
+      colliders.push(backCol);
+
+      for (const sSign of [-1, 1] as const) {
+        const sideCol = world.createCollider(
+          RAPIER.ColliderDesc.cuboid(depth * 0.5, 2.5, 0.5)
+            .setTranslation(
+              ms.pos.x + leftX * cpx.side * padCenterOut + fwdX * sSign * (len * 0.5),
+              ms.pos.y + 2.0,
+              ms.pos.z + leftZ * cpx.side * padCenterOut + fwdZ * sSign * (len * 0.5)
+            )
+            .setRotation(qYaw)
+            .setFriction(0.12)
+            .setRestitution(0.14)
+        );
+        wallColliderHandles.add(sideCol.handle);
+        colliders.push(sideCol);
+      }
+
+      // Solid cuboid collider for each building inside the complex
+      for (let bi = 0; bi < cpx.buildings.length; bi++) {
+        const b = cpx.buildings[bi];
+        const bOut = halfRoad + b.offsetOut;
+        const bx = ms.pos.x + leftX * cpx.side * bOut + fwdX * b.offsetS;
+        const bz = ms.pos.z + leftZ * cpx.side * bOut + fwdZ * b.offsetS;
+        const byaw = roadYaw + b.yawOffset;
+        const qb = { x: 0, y: Math.sin(byaw * 0.5), z: 0, w: Math.cos(byaw * 0.5) };
+        const bCol = world.createCollider(
+          RAPIER.ColliderDesc.cuboid(b.footprintZ * 0.5, 6.0, b.footprintX * 0.5)
+            .setTranslation(bx, ms.pos.y + 6.0, bz)
+            .setRotation(qb)
+            .setFriction(0.16)
+            .setRestitution(0.12)
+        );
+        wallColliderHandles.add(bCol.handle);
+        colliders.push(bCol);
+      }
     }
 
     return { colliders };

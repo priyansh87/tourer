@@ -10,6 +10,7 @@ const FOG_PRESETS: Record<WeatherPreset, { color: number; density: number }> = {
   morning: { color: 0xcde0ee, density: 0.0014 },
   golden: { color: 0xcfa17d, density: 0.0018 },
   snow: { color: 0xc0c9c6, density: 0.0044 },
+  night: { color: 0x0c1424, density: 0.0025 },
 };
 
 export interface VehicleEffects {

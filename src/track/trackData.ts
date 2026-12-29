@@ -144,6 +144,106 @@ export const TRACK_ZONES: TrackZoneConfig = {
   snowFullY: 400,
 };
 
+/** Road stations (m) where cliff-top mountain waterfalls flow right across the asphalt. */
+export const ROAD_WATERFALL_STATIONS: readonly number[] = [1460, 3160, 4480];
+
+export interface ApartmentComplexBuilding {
+  kind: 'old' | 'resort';
+  offsetS: number; // along road tangent relative to complex midpoint
+  offsetOut: number; // outward distance from road edge (m)
+  yawOffset: number; // radians relative to facing road center
+  footprintX: number; // collider width along road tangent
+  footprintZ: number; // collider depth perpendicular to road
+}
+
+export interface ApartmentComplexSpec {
+  id: string;
+  name: string;
+  sStart: number;
+  sEnd: number;
+  side: 1 | -1; // 1 = left (+left), -1 = right (-left)
+  depthM: number; // drivable courtyard + buildings depth outward from road edge
+  buildings: readonly ApartmentComplexBuilding[];
+}
+
+export const APARTMENT_COMPLEXES: readonly ApartmentComplexSpec[] = [
+  {
+    id: 'manali-heights',
+    name: 'Manali Heights Colony',
+    sStart: 195,
+    sEnd: 275,
+    side: -1,
+    depthM: 34,
+    buildings: [
+      { kind: 'old', offsetS: -21, offsetOut: 25.5, yawOffset: 0.12, footprintX: 13.0, footprintZ: 10.8 },
+      { kind: 'resort', offsetS: 0, offsetOut: 26.8, yawOffset: 0.0, footprintX: 16.5, footprintZ: 12.2 },
+      { kind: 'old', offsetS: 22, offsetOut: 25.5, yawOffset: -0.14, footprintX: 13.0, footprintZ: 10.8 },
+    ],
+  },
+  {
+    id: 'pineview-residency',
+    name: 'Pineview Residency',
+    sStart: 1680,
+    sEnd: 1760,
+    side: -1,
+    depthM: 34,
+    buildings: [
+      { kind: 'old', offsetS: -21, offsetOut: 25.5, yawOffset: 0.10, footprintX: 13.0, footprintZ: 10.8 },
+      { kind: 'resort', offsetS: 1, offsetOut: 26.8, yawOffset: 0.0, footprintX: 16.5, footprintZ: 12.2 },
+      { kind: 'old', offsetS: 22, offsetOut: 25.5, yawOffset: -0.10, footprintX: 13.0, footprintZ: 10.8 },
+    ],
+  },
+  {
+    id: 'beas-enclave',
+    name: 'Beas Valley Enclave',
+    sStart: 4300,
+    sEnd: 4385,
+    side: -1,
+    depthM: 36,
+    buildings: [
+      { kind: 'old', offsetS: -27, offsetOut: 27.0, yawOffset: 0.15, footprintX: 13.0, footprintZ: 10.8 },
+      { kind: 'resort', offsetS: -9, offsetOut: 28.0, yawOffset: 0.0, footprintX: 16.5, footprintZ: 12.2 },
+      { kind: 'resort', offsetS: 11, offsetOut: 28.0, yawOffset: 0.0, footprintX: 16.5, footprintZ: 12.2 },
+      { kind: 'old', offsetS: 28, offsetOut: 27.0, yawOffset: -0.15, footprintX: 13.0, footprintZ: 10.8 },
+    ],
+  },
+  {
+    id: 'old-manali-terrace',
+    name: 'Old Manali Terrace',
+    sStart: 5450,
+    sEnd: 5535,
+    side: -1,
+    depthM: 36,
+    buildings: [
+      { kind: 'old', offsetS: -27, offsetOut: 27.0, yawOffset: 0.12, footprintX: 13.0, footprintZ: 10.8 },
+      { kind: 'resort', offsetS: -9, offsetOut: 28.0, yawOffset: 0.0, footprintX: 16.5, footprintZ: 12.2 },
+      { kind: 'resort', offsetS: 11, offsetOut: 28.0, yawOffset: 0.0, footprintX: 16.5, footprintZ: 12.2 },
+      { kind: 'old', offsetS: 28, offsetOut: 27.0, yawOffset: -0.12, footprintX: 13.0, footprintZ: 10.8 },
+    ],
+  },
+  {
+    id: 'snowline-residency',
+    name: 'Snowline Residency',
+    sStart: 10600,
+    sEnd: 10680,
+    side: -1,
+    depthM: 34,
+    buildings: [
+      { kind: 'resort', offsetS: -22, offsetOut: 26.5, yawOffset: 0.10, footprintX: 16.5, footprintZ: 12.2 },
+      { kind: 'old', offsetS: 0, offsetOut: 25.5, yawOffset: 0.0, footprintX: 13.0, footprintZ: 10.8 },
+      { kind: 'resort', offsetS: 22, offsetOut: 26.5, yawOffset: -0.10, footprintX: 16.5, footprintZ: 12.2 },
+    ],
+  },
+];
+
+export function findComplexAtS(s: number, margin = 0): ApartmentComplexSpec | null {
+  for (let i = 0; i < APARTMENT_COMPLEXES.length; i++) {
+    const c = APARTMENT_COMPLEXES[i];
+    if (s >= c.sStart - margin && s <= c.sEnd + margin) return c;
+  }
+  return null;
+}
+
 export interface BroSignSpec {
   fraction: number;
   side: 1 | -1; // 1 = left, -1 = right

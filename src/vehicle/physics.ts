@@ -516,7 +516,8 @@ export class VehiclePhysics {
     this.lateralOffset = q.lateralOffset;
     this.rapier.updateChunks(this.s);
     const inStation = isInStationForecourt(tBefore.x, tBefore.z);
-    if (inStation) {
+    const inComplex = this.track.isInComplexCourtyard(this.s, q.lateralOffset);
+    if (inStation || inComplex) {
       this.surface =
         this.weather === 'monsoon'
           ? 'wet_tarmac'

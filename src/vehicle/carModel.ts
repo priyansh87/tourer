@@ -13,6 +13,7 @@ export interface CarModel {
   headlightL: THREE.SpotLight;
   headlightR: THREE.SpotLight;
   update(telemetry: VehicleTelemetry, pose: InterpolatedPose, time: number): void;
+  setNightMode(isNight: boolean): void;
   setPaintColor(hex: number | null): void;
   setWireframe(enabled: boolean): void;
   dispose(): void;
@@ -677,6 +678,18 @@ export async function loadCarModel(
 
   if (onProgress) onProgress(100);
 
+  const setNightMode = (isNight: boolean) => {
+    const intensity = isNight ? 120 : 44;
+    const dist = isNight ? 145 : 95;
+    const angle = isNight ? Math.PI * 0.25 : Math.PI * 0.21;
+    headlightL.intensity = intensity;
+    headlightR.intensity = intensity;
+    headlightL.distance = dist;
+    headlightR.distance = dist;
+    headlightL.angle = angle;
+    headlightR.angle = angle;
+  };
+
   const setPaintColor = (hex: number | null) => {
     for (let i = 0; i < paintMaterials.length; i++) {
       const rec = paintMaterials[i];
@@ -800,6 +813,7 @@ export async function loadCarModel(
     headlightL,
     headlightR,
     update,
+    setNightMode,
     setPaintColor,
     setWireframe,
     dispose,

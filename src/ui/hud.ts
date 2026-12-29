@@ -367,6 +367,7 @@ export class GameHud {
                 <button class="pill-btn" data-weather="morning">Morning</button>
                 <button class="pill-btn" data-weather="golden">Golden</button>
                 <button class="pill-btn" data-weather="snow">Snow</button>
+                <button class="pill-btn" data-weather="night">Night</button>
               </div>
             </div>
 
@@ -771,7 +772,7 @@ export class GameHud {
     this.camPill.addEventListener('click', () => this.cb.onCycleCamera());
     this.tcPill.addEventListener('click', () => this.cb.onToggleTc());
     this.mutePill.addEventListener('click', () => this.cb.onToggleMute());
-    const weatherOrder: WeatherPreset[] = ['monsoon', 'morning', 'golden', 'snow'];
+    const weatherOrder: WeatherPreset[] = ['monsoon', 'morning', 'golden', 'snow', 'night'];
     this.weatherPill.addEventListener('click', () => {
       const idx = (weatherOrder.indexOf(this.weather) + 1) % weatherOrder.length;
       this.weather = weatherOrder[idx];

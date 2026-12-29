@@ -50,21 +50,32 @@ const WEATHER_GRADES: Record<WeatherPreset, GradeSettings> = {
     vignetteStrength: 0.24,
     bloomStrength: 0.34,
   },
+  night: {
+    exposure: 1.12,
+    saturation: 0.94,
+    foliageWarmth: 0.14,
+    vignetteStrength: 0.34,
+    bloomStrength: 0.52,
+  },
 };
 
-// High-pass filter isolating glowing crimson tail-light / red-lamp emissive pixels ONLY
+// High-pass filter isolating glowing crimson tail-light pixels (plus bright warm night lights at night)
 const TAIL_LIGHT_HIGH_PASS_FRAGMENT = /* glsl */ `
   uniform sampler2D tDiffuse;
   uniform vec3 defaultColor;
   uniform float defaultOpacity;
   uniform float luminosityThreshold;
   uniform float smoothWidth;
+  uniform float uNightBloom;
   varying vec2 vUv;
 
   void main() {
     vec4 texel = texture2D(tDiffuse, vUv);
     float redExcess = texel.r - max(texel.g, texel.b) * 2.1;
-    float alpha = smoothstep(luminosityThreshold, luminosityThreshold + smoothWidth, redExcess);
+    float redAlpha = smoothstep(luminosityThreshold, luminosityThreshold + smoothWidth, redExcess);
+    float luma = dot(texel.rgb, vec3(0.2126, 0.7152, 0.0722));
+    float nightAlpha = smoothstep(0.92, 1.85, luma) * uNightBloom;
+    float alpha = max(redAlpha, nightAlpha);
     vec4 outputColor = vec4(defaultColor.rgb, defaultOpacity);
     gl_FragColor = mix(outputColor, texel, alpha);
   }
@@ -148,6 +159,7 @@ export function createPostProcessing(
     0.78
   );
   bloomPass.materialHighPassFilter.uniforms['smoothWidth'].value = 0.42;
+  bloomPass.materialHighPassFilter.uniforms['uNightBloom'] = { value: 0.0 };
   bloomPass.materialHighPassFilter.fragmentShader = TAIL_LIGHT_HIGH_PASS_FRAGMENT;
   bloomPass.materialHighPassFilter.needsUpdate = true;
   composer.addPass(bloomPass);
@@ -164,6 +176,7 @@ export function createPostProcessing(
     const g = WEATHER_GRADES[weather];
     renderer.toneMappingExposure = g.exposure;
     bloomPass.strength = g.bloomStrength;
+    bloomPass.materialHighPassFilter.uniforms['uNightBloom'].value = weather === 'night' ? 1.0 : 0.0;
     gradingPass.uniforms['uSaturation'].value = g.saturation;
     gradingPass.uniforms['uFoliageWarmth'].value = g.foliageWarmth;
     gradingPass.uniforms['uVignetteStrength'].value = g.vignetteStrength;

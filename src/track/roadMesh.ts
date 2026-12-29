@@ -617,14 +617,6 @@ export function buildRoadMesh(
     side: THREE.DoubleSide,
   });
 
-  const riverMat = new THREE.MeshStandardMaterial({
-    color: 0x2a7a88,
-    roughness: 0.16,
-    metalness: 0.12,
-    transparent: true,
-    opacity: 0.92,
-  });
-
   const tunnelMat = new THREE.MeshStandardMaterial({
     color: 0x3b4045,
     roughness: 0.85,
@@ -1073,23 +1065,7 @@ export function buildRoadMesh(
         pierInst.instanceMatrix.needsUpdate = true;
         cGroup.add(pierInst);
       }
-
-      // Turquoise Beas River running beneath the bridge gorge
-      const midBridge = track.getSampleAtS((track.bridgeRange.startS + track.bridgeRange.endS) * 0.5);
-      if (midBridge.s >= chunkStartS - 40 && midBridge.s <= chunkEndS + 40) {
-        const rGeo = new THREE.PlaneGeometry(240, 62);
-        rGeo.rotateX(-Math.PI / 2);
-        geos.push(rGeo);
-        const riverMesh = new THREE.Mesh(rGeo, riverMat);
-        riverMesh.position.set(
-          midBridge.pos.x - origin.x,
-          midBridge.pos.y - 19.5 - origin.y,
-          midBridge.pos.z - origin.z
-        );
-        const riverYaw = Math.atan2(midBridge.left.x, midBridge.left.z);
-        riverMesh.rotation.y = riverYaw + Math.PI * 0.5;
-        cGroup.add(riverMesh);
-      }
+      // (Beas River water is rendered strictly from the foliage-kit GLB Water_Mesh in chunkScenery.ts)
     }
 
     // 6. Atal Tunnel concrete horseshoe shell, ceiling light strips & South/North portals
@@ -1255,6 +1231,10 @@ export function buildRoadMesh(
       roadUniforms.uWetness.value = 0.45;
       roadUniforms.uBaseRough.value = 0.74;
       asphaltMaterial.envMapIntensity = 0.9;
+    } else if (weather === 'night') {
+      roadUniforms.uWetness.value = 0.52;
+      roadUniforms.uBaseRough.value = 0.64;
+      asphaltMaterial.envMapIntensity = 0.85;
     } else {
       roadUniforms.uWetness.value = 0.3;
       roadUniforms.uBaseRough.value = 0.76;
@@ -1282,7 +1262,6 @@ export function buildRoadMesh(
     stoneWallTex.bumpMap.dispose();
     stoneMat.dispose();
     bridgeConcreteMat.dispose();
-    riverMat.dispose();
     tunnelMat.dispose();
     tunnelPortalMat.dispose();
     tunnelLampMat.dispose();

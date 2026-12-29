@@ -4,10 +4,16 @@ import { TrackSpline } from './track/spline';
 import { generatePaceNotes, getActivePaceNote } from './track/paceNotes';
 import { buildRoadMesh, loadGuardrailModel, type RoadAssets, type GuardrailAssets } from './track/roadMesh';
 import { buildTerrain } from './track/terrain';
-import { createAtmosphere } from './world/atmosphere';
+import { createAtmosphere, loadNightStars } from './world/atmosphere';
 import { createPostProcessing } from './post/postProcessing';
 import { buildVegetation, type VegetationAssets } from './world/vegetation';
 import { buildWorldProps, type WorldProps } from './world/props';
+import {
+  buildChunkScenery,
+  loadWorldSceneryAssets,
+  type ChunkScenery,
+  type WorldSceneryAssets,
+} from './world/chunkScenery';
 import { createInterpolatedPose, initRapier, VehiclePhysics } from './vehicle/physics';
 import { CAR_CATALOG, type CarSpec } from './vehicle/carCatalog';
 import { loadCarModel, type CarModel } from './vehicle/carModel';
@@ -74,6 +80,8 @@ function main(): void {
   const maxAnisotropy = renderer.capabilities.getMaxAnisotropy();
   let road: RoadAssets | null = null;
   let guardrailAssets: GuardrailAssets | null = null;
+  let sceneryAssets: WorldSceneryAssets | null = null;
+  let chunkScenery: ChunkScenery | null = null;
 
   const terrain = buildTerrain(track, maxAnisotropy);
   scene.add(terrain.group);
@@ -126,6 +134,7 @@ function main(): void {
   const applyQuality = (q: QualityPreset) => {
     quality = q;
     if (vegetation) vegetation.setQuality(q);
+    if (chunkScenery) chunkScenery.setQuality(q);
     const pr = getPixelRatio();
     renderer.setPixelRatio(pr);
     renderer.shadowMap.enabled = q !== 'low';
@@ -136,6 +145,8 @@ function main(): void {
     weather = w;
     atmosphere.setWeather(w);
     if (road) road.setWeather(w);
+    if (chunkScenery) chunkScenery.setWeather(w);
+    if (car) car.setNightMode(w === 'night');
     if (physics) physics.setWeather(w);
     effects.setWeather(w);
     if (gasStation) gasStation.setWeather(w);
@@ -212,6 +223,7 @@ function main(): void {
     resetFrameClock();
     if (road) road.update(0, true);
     terrain.update(elapsedClock, 0, true);
+    if (chunkScenery) chunkScenery.update(elapsedClock, 0, renderPose.position, true);
 
     hud.setCameraLabel('chase');
     if (props) props.setStartLight('amber');
@@ -246,6 +258,7 @@ function main(): void {
       car.setPaintColor(savedPaint);
     }
     car.setWireframe(wireframeOn);
+    car.setNightMode(weather === 'night');
     scene.add(car.root);
     if (physics) {
       physics.setCarSpec(spec);
@@ -361,15 +374,16 @@ function main(): void {
   hud.setPersonalBest(personalBest);
   hud.setState('brand', gameMode);
 
-  // Load Rapier WASM + DB12 + Manali Fuel Station + GLB Guardrail in parallel
+  // Load Rapier WASM + DB12 + Manali Fuel Station + Guardrail + World Scenery in parallel
   let carPct = 0;
   let stationPct = 0;
   let railPct = 0;
+  let sceneryPct = 0;
   let physicsReady = false;
   const updateCombinedProgress = () => {
-    const pWeight = physicsReady ? 12 : 0;
+    const pWeight = physicsReady ? 10 : 0;
     hud.setLoadingStatus(
-      pWeight + carPct * 0.38 + stationPct * 0.40 + railPct * 0.10,
+      pWeight + carPct * 0.30 + stationPct * 0.32 + railPct * 0.08 + sceneryPct * 0.20,
       carPct,
       stationPct,
       physicsReady
@@ -393,12 +407,29 @@ function main(): void {
       railPct = pct;
       updateCombinedProgress();
     }),
+    loadWorldSceneryAssets(maxAnisotropy, (pct) => {
+      sceneryPct = pct;
+      updateCombinedProgress();
+    }),
+    loadNightStars().catch((err: unknown) => {
+      console.warn('Night stars load failed:', err);
+      return null;
+    }),
   ])
-    .then(([, loadedCar, loadedStation, loadedRail]) => {
+    .then(([, loadedCar, loadedStation, loadedRail, loadedScenery, loadedStars]) => {
+      if (loadedStars) {
+        atmosphere.setNightStars(loadedStars);
+      }
       guardrailAssets = loadedRail;
       road = buildRoadMesh(track, maxAnisotropy, loadedRail);
       road.setWeather(weather);
       scene.add(road.group);
+
+      sceneryAssets = loadedScenery;
+      chunkScenery = buildChunkScenery(track, terrain, maxAnisotropy, loadedScenery);
+      chunkScenery.setQuality(quality);
+      chunkScenery.setWeather(weather);
+      scene.add(chunkScenery.group);
 
       physics = new VehiclePhysics(track);
       physics.setWeather(weather);
@@ -448,6 +479,8 @@ function main(): void {
     atmosphere.dispose();
     if (road) road.dispose();
     if (guardrailAssets) guardrailAssets.dispose();
+    if (chunkScenery) chunkScenery.dispose();
+    if (sceneryAssets) sceneryAssets.dispose();
     terrain.dispose();
     if (vegetation) vegetation.dispose();
     if (props) props.dispose();
@@ -563,6 +596,7 @@ function main(): void {
         physics.resetToRoad();
         if (road) road.update(physics.s, true);
         terrain.update(elapsedClock, physics.s, true);
+        if (chunkScenery) chunkScenery.update(elapsedClock, physics.s, physics.position, true);
         accumulator = 0;
         cameraRig.snap();
         hud.showSplitToast('RESET TO ROAD', 'info');
@@ -694,6 +728,7 @@ function main(): void {
             physics.resetToStart();
             if (road) road.update(0, true);
             terrain.update(elapsedClock, 0, true);
+            if (chunkScenery) chunkScenery.update(elapsedClock, 0, physics.position, true);
             stageTimerRunning = false;
             stageTime = 0;
             accumulator = 0;
@@ -754,6 +789,7 @@ function main(): void {
       gasStation.update(frameDt, elapsedClock);
     }
     if (road) road.update(tel.s);
+    if (chunkScenery) chunkScenery.update(elapsedClock, tel.s, renderPose.position);
     if (props) props.update(elapsedClock);
     terrain.update(elapsedClock, tel.s);
 

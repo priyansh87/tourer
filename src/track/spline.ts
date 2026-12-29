@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import {
+  findComplexAtS,
+  ROAD_WATERFALL_STATIONS,
   ROUTE_SEGMENTS,
   TRACK_ZONES,
   ZONE_META,
@@ -399,13 +401,20 @@ export class TrackSpline {
         ? 0
         : smoothstep(TRACK_ZONES.snowStartY, TRACK_ZONES.snowFullY, pos.y);
 
-      // Guardrails: strictly respect segment config, leaving gas station exit open (-X side)
+      // Guardrails: strictly respect segment config, leaving gas station exit & complex driveways open
       const stationExitOpen = s >= -24 && s <= 18;
+      const cpx = findComplexAtS(s);
+      const complexOpen = cpx !== null && s >= cpx.sStart + 5 && s <= cpx.sEnd - 5;
       const autoRailL = !isTunnel && curv < -0.0095;
       const autoRailR = !isTunnel && curv > 0.0095;
-      const guardrailLeft = Boolean(seg.guardrailLeft || autoRailL);
-      const guardrailRight = !stationExitOpen && Boolean(seg.guardrailRight || autoRailR);
-      const retainingWallSide: 1 | -1 | 0 = seg.retainingWallSide ?? 0;
+      let guardrailLeft = Boolean(seg.guardrailLeft || autoRailL);
+      let guardrailRight = !stationExitOpen && Boolean(seg.guardrailRight || autoRailR);
+      let retainingWallSide: 1 | -1 | 0 = seg.retainingWallSide ?? 0;
+      if (complexOpen && cpx) {
+        if (cpx.side === -1) guardrailRight = false;
+        else guardrailLeft = false;
+        if (retainingWallSide === cpx.side) retainingWallSide = 0;
+      }
 
       if (s >= 0 && s <= this.totalLength) {
         if (!zoneStartMap.has(seg.zone)) zoneStartMap.set(seg.zone, s);
@@ -502,6 +511,26 @@ export class TrackSpline {
       });
     }
 
+    // Add full-width splash puddles at cliff-to-road waterfall crossings
+    for (let i = 0; i < ROAD_WATERFALL_STATIONS.length; i++) {
+      const wfS = ROAD_WATERFALL_STATIONS[i];
+      const sample = this.getSampleAtS(wfS);
+      for (const lat of [-2.6, 0, 2.6]) {
+        const worldPos = sample.pos
+          .clone()
+          .addScaledVector(sample.left, lat)
+          .addScaledVector(sample.up, 0.05);
+        this.puddles.push({
+          s: sample.s,
+          lateralOffset: lat,
+          radius: 3.4,
+          worldPos,
+          up: sample.up.clone(),
+          inWetZone: true,
+        });
+      }
+    }
+
     for (let i = 0; i < GAS_STATION_PUDDLES.length; i++) {
       const sp = GAS_STATION_PUDDLES[i];
       this.puddles.push({
@@ -528,6 +557,15 @@ export class TrackSpline {
       else hi = mid;
     }
     return this.samples[lo];
+  }
+
+  isInComplexCourtyard(s: number, lateralOffset: number): boolean {
+    const cpx = findComplexAtS(s);
+    if (!cpx) return false;
+    const sample = this.getSampleAtS(s);
+    const out = lateralOffset * cpx.side;
+    const halfRoad = sample.roadWidth * 0.5;
+    return out >= halfRoad - 0.5 && out <= halfRoad + cpx.depthM + 1.0;
   }
 
   getSampleAtFraction(frac: number): TrackSample {

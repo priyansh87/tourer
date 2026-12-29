@@ -1,9 +1,12 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import type { WeatherPreset } from '../types';
 import { GAS_STATION_CANOPY_BOUNDS } from './gasStationConfig';
 
 export interface AtmosphereSystem {
   group: THREE.Group;
+  setNightStars(starsRoot: THREE.Object3D): void;
   setWeather(weather: WeatherPreset): void;
   update(
     dt: number,
@@ -13,6 +16,39 @@ export interface AtmosphereSystem {
     inTunnel?: boolean
   ): void;
   dispose(): void;
+}
+
+export function loadNightStars(): Promise<THREE.Object3D> {
+  const loader = new GLTFLoader();
+  loader.setMeshoptDecoder(MeshoptDecoder);
+  const url = `${import.meta.env.BASE_URL}models/night-stars.glb`;
+  return new Promise((resolve, reject) => {
+    loader.load(
+      url,
+      (gltf) => {
+        const starMat = new THREE.MeshBasicMaterial({
+          color: 0xeaf3ff,
+          fog: false,
+          depthWrite: false,
+          transparent: true,
+          opacity: 0.94,
+          side: THREE.DoubleSide,
+        });
+        gltf.scene.traverse((obj) => {
+          if (obj instanceof THREE.Mesh) {
+            obj.material = starMat;
+            obj.frustumCulled = false;
+            obj.renderOrder = -1;
+          }
+        });
+        gltf.scene.scale.setScalar(18.0);
+        gltf.scene.frustumCulled = false;
+        resolve(gltf.scene);
+      },
+      undefined,
+      reject
+    );
+  });
 }
 
 interface PresetConfig {
@@ -112,6 +148,25 @@ const PRESETS: Record<WeatherPreset, PresetConfig> = {
     stripStrength: 0.95,
     precipMode: 'snow',
   },
+  night: {
+    skyTop: '#03060f',
+    skyMid: '#091326',
+    skyBottom: '#111e33',
+    groundTint: '#080d14',
+    sunDir: new THREE.Vector3(-0.35, 0.62, 0.70),
+    sunColor: 0x6f92cc,
+    sunIntensity: 0.34,
+    hemiSky: 0x1d2e4d,
+    hemiGround: 0x0a0f14,
+    hemiIntensity: 0.38,
+    rimColor: 0x6a96cc,
+    rimIntensity: 0.58,
+    fogColor: 0x0c1424,
+    fogDensity: 0.0025,
+    solarGlowAlpha: 0.16,
+    stripStrength: 0.55,
+    precipMode: 'none',
+  },
 };
 
 function drawOvercastSky(
@@ -130,7 +185,21 @@ function drawOvercastSky(
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
-  if (cfg.solarGlowAlpha === 0) {
+  if (cfg.skyTop === '#03060f') {
+    // Pale moon disc + soft halo (3D stars come from night-stars.glb)
+    const moonX = w * 0.62;
+    const moonY = h * 0.22;
+    const halo = ctx.createRadialGradient(moonX, moonY, 6, moonX, moonY, 64);
+    halo.addColorStop(0, 'rgba(212, 228, 255, 0.45)');
+    halo.addColorStop(0.35, 'rgba(130, 165, 225, 0.14)');
+    halo.addColorStop(1, 'rgba(12, 20, 36, 0)');
+    ctx.fillStyle = halo;
+    ctx.fillRect(moonX - 70, moonY - 70, 140, 140);
+    ctx.fillStyle = 'rgba(232, 240, 255, 0.92)';
+    ctx.beginPath();
+    ctx.arc(moonX, moonY, 8.5, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (cfg.solarGlowAlpha === 0) {
     for (let i = 0; i < 42; i++) {
       const cx = ((i * 97) % 100) * 0.01 * w;
       const cy = ((i * 37) % 42) * 0.01 * h;
@@ -311,9 +380,19 @@ export function createAtmosphere(
 
   let currentEnvRT: THREE.WebGLRenderTarget | null = null;
   let activeConfig: PresetConfig = PRESETS.monsoon;
+  let activeWeather: WeatherPreset = 'monsoon';
+  let starsRoot: THREE.Object3D | null = null;
   const currentSunDir = PRESETS.monsoon.sunDir.clone().normalize();
 
+  const setNightStars = (stars: THREE.Object3D) => {
+    if (starsRoot) group.remove(starsRoot);
+    starsRoot = stars;
+    starsRoot.visible = activeWeather === 'night';
+    group.add(starsRoot);
+  };
+
   const setWeather = (weather: WeatherPreset) => {
+    activeWeather = weather;
     const cfg = PRESETS[weather];
     activeConfig = cfg;
     currentSunDir.copy(cfg.sunDir).normalize();
@@ -343,6 +422,7 @@ export function createAtmosphere(
 
     rainLines.visible = cfg.precipMode === 'rain';
     snowPoints.visible = cfg.precipMode === 'snow';
+    if (starsRoot) starsRoot.visible = weather === 'night';
   };
 
   setWeather('monsoon');
@@ -355,6 +435,11 @@ export function createAtmosphere(
     inTunnel = false
   ) => {
     skyDome.position.copy(cameraPos);
+    if (starsRoot) {
+      starsRoot.position.copy(cameraPos);
+      starsRoot.rotation.y = time * 0.0022;
+      starsRoot.visible = activeWeather === 'night' && !inTunnel;
+    }
 
     // Shadow-map texel snapping keeps PCF shadows crisp across 12 km with zero swimming
     const shadowTexel = 96 / 2048;
@@ -459,8 +544,20 @@ export function createAtmosphere(
     rainMat.dispose();
     snowGeo.dispose();
     snowMat.dispose();
+    if (starsRoot) {
+      const disposedMats = new Set<THREE.Material>();
+      starsRoot.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry.dispose();
+          if (obj.material instanceof THREE.Material && !disposedMats.has(obj.material)) {
+            disposedMats.add(obj.material);
+            obj.material.dispose();
+          }
+        }
+      });
+    }
     pmrem.dispose();
   };
 
-  return { group, setWeather, update, dispose };
+  return { group, setNightStars, setWeather, update, dispose };
 }

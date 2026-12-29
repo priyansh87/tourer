@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { TrackSpline } from './spline';
 import { CHUNK_LENGTH_M } from './roadMesh';
+import { findComplexAtS } from './trackData';
 import { GAS_STATION_FORECOURT_PAD } from '../world/gasStationConfig';
 
 const CHUNK_BEHIND = 2;
@@ -264,6 +265,28 @@ export function buildTerrain(track: TrackSpline, maxAnisotropy = 1): TerrainAsse
         const base = s.pos.y;
         const target = GAS_STATION_FORECOURT_PAD.y - 0.14;
         return base + (target - base) * padBlend;
+      }
+    }
+
+    // Flatten level paved terrace for drive-in apartment complexes
+    const cpx = findComplexAtS(s.s, 14);
+    if (cpx) {
+      const out = lat * cpx.side;
+      if (out > halfRoad - 1.0 && out < halfRoad + cpx.depthM + 18) {
+        const longBlend =
+          smoothstep(cpx.sStart - 14, cpx.sStart, s.s) *
+          (1 - smoothstep(cpx.sEnd, cpx.sEnd + 14, s.s));
+        const latBlend =
+          smoothstep(halfRoad - 1.0, halfRoad + 1.5, out) *
+          (1 - smoothstep(halfRoad + cpx.depthM + 3, halfRoad + cpx.depthM + 18, out));
+        const padBlend = longBlend * latBlend;
+        if (padBlend > 0.01) {
+          const naturalDelta =
+            Math.max(0, out - (roadEdge + 0.8)) *
+            (s.cliffSide === cpx.side ? 0.65 : -0.45) *
+            (1 - padBlend);
+          return s.pos.y - 0.14 + naturalDelta;
+        }
       }
     }
 

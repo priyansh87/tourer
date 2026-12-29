@@ -1,6 +1,6 @@
 export type CarId = 'db12' | 'gt3rs';
 export type GameMode = 'stage' | 'tourer';
-export type WeatherPreset = 'monsoon' | 'morning' | 'golden' | 'snow';
+export type WeatherPreset = 'monsoon' | 'morning' | 'golden' | 'snow' | 'night';
 export type QualityPreset = 'low' | 'medium' | 'high';
 export type CameraMode = 'orbit' | 'chase' | 'close' | 'driver' | 'dashcam' | 'hood';
 export type RouteZoneId = 'forest' | 'village' | 'hairpins' | 'tunnel' | 'snow';
@@ -115,6 +115,7 @@ export const WEATHER_LABELS: Record<WeatherPreset, string> = {
   morning: 'Morning Sun',
   golden: 'Golden Hour',
   snow: 'Light Snow',
+  night: 'Midnight Drive',
 };
 
 export const QUALITY_LABELS: Record<QualityPreset, string> = {
