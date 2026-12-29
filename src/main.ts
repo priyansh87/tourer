@@ -87,7 +87,7 @@ function main(): void {
   let car: CarModel | null = null;
   const cockpit = buildCockpit(windshieldCanvas);
 
-  const effects = buildVehicleEffects();
+  const effects = buildVehicleEffects(track);
   scene.add(effects.group);
 
   const cameraRig = new CameraRig(camera);
@@ -122,6 +122,7 @@ function main(): void {
     atmosphere.setWeather(w);
     road.setWeather(w);
     physics.setWeather(w);
+    effects.setWeather(w);
     post.setWeather(w);
   };
 
@@ -253,6 +254,7 @@ function main(): void {
   // Clean resource disposal on unload
   window.addEventListener('beforeunload', () => {
     if (car) car.dispose();
+    effects.dispose();
     post.dispose();
     atmosphere.dispose();
     road.dispose();
@@ -444,15 +446,23 @@ function main(): void {
       car.update(tel, renderPose, elapsedClock);
     }
     cockpit.update(tel, frameDt, weather, cameraRig.mode === 'cockpit' && gameState !== 'title');
-    effects.update(frameDt, renderPose.position, renderPose.quaternion, tel, weather);
 
-    // 3. Camera (follows interpolated pose) + followers
+    // 3. Camera (follows interpolated pose) + followers & GPU particles
     cameraRig.update(
       frameDt,
       renderPose.position,
       renderPose.quaternion,
       renderPose.heave,
       tel,
+      elapsedClock
+    );
+    effects.update(
+      frameDt,
+      renderPose.position,
+      renderPose.quaternion,
+      camera.position,
+      tel,
+      weather,
       elapsedClock
     );
     atmosphere.update(frameDt, camera.position, renderPose.position, elapsedClock);

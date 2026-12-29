@@ -275,6 +275,37 @@ function buildShoulderRibbon(
   return geo;
 }
 
+function createPuddleTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const rand = createSeededRand(4242);
+
+  ctx.clearRect(0, 0, size, size);
+  // Organic multi-lobe radial puddle mask fading smoothly to 0 at edges
+  for (let i = 0; i < 6; i++) {
+    const cx = size * 0.5 + (rand() - 0.5) * 18;
+    const cy = size * 0.5 + (rand() - 0.5) * 18;
+    const r = size * (0.28 + rand() * 0.14);
+    const g = ctx.createRadialGradient(cx, cy, r * 0.15, cx, cy, r);
+    g.addColorStop(0.0, 'rgba(20, 32, 42, 0.92)');
+    g.addColorStop(0.62, 'rgba(24, 38, 48, 0.72)');
+    g.addColorStop(0.86, 'rgba(28, 44, 54, 0.25)');
+    g.addColorStop(1.0, 'rgba(28, 44, 54, 0.0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.anisotropy = maxAnisotropy;
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 export function buildRoadMesh(track: TrackSpline, maxAnisotropy: number): RoadAssets {
   const group = new THREE.Group();
   const { map, roughnessMap } = createAsphaltTextures(maxAnisotropy);
@@ -453,6 +484,50 @@ export function buildRoadMesh(track: TrackSpline, maxAnisotropy: number): RoadAs
   wetStrip.name = 'manali-wet-overlay';
   group.add(wetStrip);
 
+  // 3b. Glossy Road Puddles (InstancedMesh synced with track.puddles splash triggers)
+  const puddleTex = createPuddleTexture(maxAnisotropy);
+  const puddleGeo = new THREE.PlaneGeometry(1, 1);
+  puddleGeo.rotateX(-Math.PI / 2);
+  const puddleMat = new THREE.MeshStandardMaterial({
+    map: puddleTex,
+    color: 0x263440,
+    roughness: 0.06,
+    metalness: 0.05,
+    envMapIntensity: 2.5,
+    transparent: true,
+    opacity: 0.58,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+  });
+  let puddleInst: THREE.InstancedMesh | null = null;
+  const puddleShownMatrices: THREE.Matrix4[] = [];
+  const puddleHiddenMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
+  if (track.puddles.length > 0) {
+    puddleInst = new THREE.InstancedMesh(puddleGeo, puddleMat, track.puddles.length);
+    puddleInst.name = 'manali-puddles';
+    puddleInst.receiveShadow = true;
+    const pDummy = new THREE.Object3D();
+    const pUp = new THREE.Vector3(0, 1, 0);
+    const pQuat = new THREE.Quaternion();
+    const pYawQuat = new THREE.Quaternion();
+    for (let i = 0; i < track.puddles.length; i++) {
+      const pd = track.puddles[i];
+      pQuat.setFromUnitVectors(pUp, pd.up);
+      pYawQuat.setFromAxisAngle(pUp, (i * 1.93) % (Math.PI * 2));
+      pDummy.position.copy(pd.worldPos).addScaledVector(pd.up, 0.022);
+      pDummy.quaternion.copy(pQuat).multiply(pYawQuat);
+      const diam = pd.radius * 2.0;
+      pDummy.scale.set(diam * 0.96, 1, diam * 1.12);
+      pDummy.updateMatrix();
+      puddleShownMatrices.push(pDummy.matrix.clone());
+      puddleInst.setMatrixAt(i, pDummy.matrix);
+    }
+    puddleInst.instanceMatrix.needsUpdate = true;
+    group.add(puddleInst);
+  }
+
   // 4. Red/White Reflective Guard Rails on Sharp Curves (InstancedMesh)
   const railGeo = new THREE.BoxGeometry(0.14, 0.34, 1.0);
   const railMat = new THREE.MeshStandardMaterial({
@@ -552,22 +627,34 @@ export function buildRoadMesh(track: TrackSpline, maxAnisotropy: number): RoadAs
       asphaltMaterial.envMapIntensity = 1.75;
       asphaltMaterial.color.setHex(0xffffff);
       wetStripMaterial.opacity = 0.32;
+      puddleMat.opacity = 0.58;
     } else if (weather === 'snow') {
       asphaltMaterial.roughness = 0.42;
       asphaltMaterial.envMapIntensity = 1.35;
       asphaltMaterial.color.setHex(0xf0f4f8);
       wetStripMaterial.opacity = 0.22;
+      puddleMat.opacity = 0.32;
     } else if (weather === 'golden') {
       asphaltMaterial.roughness = 0.56;
       asphaltMaterial.envMapIntensity = 1.30;
       asphaltMaterial.color.setHex(0xfff4e6);
       wetStripMaterial.opacity = 0.24;
+      puddleMat.opacity = 0.44;
     } else {
       // morning
       asphaltMaterial.roughness = 0.60;
       asphaltMaterial.envMapIntensity = 1.20;
       asphaltMaterial.color.setHex(0xffffff);
       wetStripMaterial.opacity = 0.18;
+      puddleMat.opacity = 0.40;
+    }
+    if (puddleInst) {
+      const showAll = weather === 'monsoon' || weather === 'snow';
+      for (let i = 0; i < track.puddles.length; i++) {
+        const visible = showAll || track.puddles[i].inWetZone;
+        puddleInst.setMatrixAt(i, visible ? puddleShownMatrices[i] : puddleHiddenMatrix);
+      }
+      puddleInst.instanceMatrix.needsUpdate = true;
     }
     asphaltMaterial.needsUpdate = true;
   };
@@ -579,12 +666,14 @@ export function buildRoadMesh(track: TrackSpline, maxAnisotropy: number): RoadAs
     shoulderGeoL.dispose();
     shoulderGeoR.dispose();
     wetGeo.dispose();
+    puddleGeo.dispose();
     railGeo.dispose();
     postGeo.dispose();
 
     asphaltMaterial.dispose();
     shoulderMaterial.dispose();
     wetStripMaterial.dispose();
+    puddleMat.dispose();
     railMat.dispose();
     postMat.dispose();
 
@@ -592,7 +681,9 @@ export function buildRoadMesh(track: TrackSpline, maxAnisotropy: number): RoadAs
     roughnessMap.dispose();
     gravelMap.dispose();
     railTex.dispose();
+    puddleTex.dispose();
 
+    if (puddleInst) puddleInst.dispose();
     if (railInst) railInst.dispose();
     if (postInst) postInst.dispose();
   };

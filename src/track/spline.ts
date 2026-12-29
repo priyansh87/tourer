@@ -48,6 +48,15 @@ export interface TerrainSampleQuery {
   sample: TrackSample;
 }
 
+export interface TrackPuddle {
+  s: number;
+  lateralOffset: number;
+  radius: number;
+  worldPos: THREE.Vector3;
+  up: THREE.Vector3;
+  inWetZone: boolean;
+}
+
 const WORLD_UP = new THREE.Vector3(0, 1, 0);
 
 function smoothstep(edge0: number, edge1: number, x: number): number {
@@ -80,6 +89,7 @@ export class TrackSpline {
   readonly boundsMin = new THREE.Vector3(Infinity, Infinity, Infinity);
   readonly boundsMax = new THREE.Vector3(-Infinity, -Infinity, -Infinity);
   readonly sectorLengths: [number, number, number];
+  readonly puddles: TrackPuddle[] = [];
 
   private readonly cellSize = 18;
   private readonly spatialGrid = new Map<string, number[]>();
@@ -247,6 +257,52 @@ export class TrackSpline {
       lateralOffset: 0,
       sample: this.samples[0],
     };
+
+    // Deterministic road puddles for splash bursts & wet reflections
+    const puddlePlan: Array<{ s: number; latFrac: number; radius: number }> = [
+      { s: 34, latFrac: 0.0, radius: 1.95 },
+      { s: 82, latFrac: -0.20, radius: 1.75 },
+      { s: 148, latFrac: 0.22, radius: 2.05 },
+      { s: 235, latFrac: -0.14, radius: 1.85 },
+      { s: 330, latFrac: 0.26, radius: 1.90 },
+      { s: 440, latFrac: -0.24, radius: 2.10 },
+      { s: 560, latFrac: 0.16, radius: 1.80 },
+      { s: 675, latFrac: -0.18, radius: 2.05 },
+      { s: 790, latFrac: 0.20, radius: 1.90 },
+      { s: 910, latFrac: -0.06, radius: 2.25 },
+      { s: 985, latFrac: 0.22, radius: 2.15 },
+      { s: 1050, latFrac: -0.20, radius: 2.35 },
+      { s: 1120, latFrac: 0.08, radius: 2.25 },
+      { s: 1195, latFrac: -0.22, radius: 2.10 },
+      { s: 1270, latFrac: 0.18, radius: 2.20 },
+      { s: 1365, latFrac: -0.12, radius: 1.95 },
+      { s: 1490, latFrac: 0.24, radius: 1.85 },
+      { s: 1625, latFrac: -0.20, radius: 1.90 },
+      { s: 1765, latFrac: 0.14, radius: 1.75 },
+      { s: 1915, latFrac: -0.16, radius: 1.80 },
+    ];
+    for (let i = 0; i < puddlePlan.length; i++) {
+      const def = puddlePlan[i];
+      if (def.s >= this.totalLength - 35) continue;
+      const sample = this.getSampleAtS(def.s);
+      const halfRoad = sample.roadWidth * 0.5;
+      const clampedFrac = Math.max(-0.34, Math.min(0.34, def.latFrac));
+      const lat = clampedFrac * sample.roadWidth;
+      const crownT = Math.abs(lat) / halfRoad;
+      const crown = (1 - crownT * crownT * (3 - 2 * crownT)) * 0.025;
+      const worldPos = sample.pos
+        .clone()
+        .addScaledVector(sample.left, lat)
+        .addScaledVector(sample.up, 0.03 + crown);
+      this.puddles.push({
+        s: sample.s,
+        lateralOffset: lat,
+        radius: def.radius,
+        worldPos,
+        up: sample.up.clone(),
+        inWetZone: sample.isWetZone,
+      });
+    }
   }
 
   getSampleAtS(s: number): TrackSample {
