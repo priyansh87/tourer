@@ -27,6 +27,7 @@ interface PresetConfig {
   fogColor: number;
   fogDensity: number;
   solarGlowAlpha: number;
+  stripStrength: number;
   precipMode: 'rain' | 'snow' | 'none';
 }
 
@@ -44,7 +45,8 @@ const PRESETS: Record<WeatherPreset, PresetConfig> = {
     hemiIntensity: 1.15,
     fogColor: 0xafb9b1,
     fogDensity: 0.0040,
-    solarGlowAlpha: 0.0, // Pure soft overcast — zero harsh white glare on wet tarmac
+    solarGlowAlpha: 0.0,
+    stripStrength: 1.0,
     precipMode: 'rain',
   },
   morning: {
@@ -61,6 +63,7 @@ const PRESETS: Record<WeatherPreset, PresetConfig> = {
     fogColor: 0xcde0ee,
     fogDensity: 0.0014,
     solarGlowAlpha: 0.28,
+    stripStrength: 0.85,
     precipMode: 'none',
   },
   golden: {
@@ -77,6 +80,7 @@ const PRESETS: Record<WeatherPreset, PresetConfig> = {
     fogColor: 0xcfa17d,
     fogDensity: 0.0018,
     solarGlowAlpha: 0.32,
+    stripStrength: 0.9,
     precipMode: 'none',
   },
   snow: {
@@ -93,6 +97,7 @@ const PRESETS: Record<WeatherPreset, PresetConfig> = {
     fogColor: 0xc0c9c6,
     fogDensity: 0.0044,
     solarGlowAlpha: 0.0,
+    stripStrength: 0.95,
     precipMode: 'snow',
   },
 };
@@ -108,12 +113,11 @@ function drawOvercastSky(
   grad.addColorStop(0.0, cfg.skyTop);
   grad.addColorStop(0.32, cfg.skyMid);
   grad.addColorStop(0.50, cfg.skyBottom);
-  grad.addColorStop(0.64, cfg.skyBottom); // Exact fogColor match across entire horizon band
+  grad.addColorStop(0.64, cfg.skyBottom);
   grad.addColorStop(1.0, cfg.groundTint);
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle diffused cloud mottling on overcast presets (no bright specular hotspot!)
   if (cfg.solarGlowAlpha === 0) {
     for (let i = 0; i < 42; i++) {
       const cx = ((i * 97) % 100) * 0.01 * w;
@@ -134,12 +138,51 @@ function drawOvercastSky(
       ctx.restore();
     }
   } else {
-    // Gentle horizon warmth only for Morning / Golden Hour (never a blown-out glare spot)
     const sunGlow = ctx.createRadialGradient(w * 0.5, h * 0.45, 10, w * 0.5, h * 0.45, 160);
     sunGlow.addColorStop(0, `rgba(255, 245, 224, ${cfg.solarGlowAlpha})`);
     sunGlow.addColorStop(1, 'rgba(255, 245, 224, 0)');
     ctx.fillStyle = sunGlow;
     ctx.fillRect(0, 0, w, h);
+  }
+}
+
+/**
+ * Dedicated studio-like environment map with soft overhead light strips
+ * strictly in the upper hemisphere so curved body panels & alloy rims catch
+ * sleek reflections while the wet road retains its soft glare-free look.
+ */
+function drawStudioEnvMap(
+  canvas: HTMLCanvasElement,
+  ctx: CanvasRenderingContext2D,
+  cfg: PresetConfig
+): void {
+  drawOvercastSky(canvas, ctx, cfg);
+  const w = canvas.width;
+  const h = canvas.height;
+  const s = cfg.stripStrength;
+
+  // Soft studio softbox strips separated by subtle dark contrast bands (upper hemisphere only)
+  const strips: Array<{ yCenter: number; height: number; alpha: number }> = [
+    { yCenter: 0.11, height: 0.08, alpha: 0.42 * s },
+    { yCenter: 0.24, height: 0.07, alpha: 0.34 * s },
+    { yCenter: 0.36, height: 0.055, alpha: 0.24 * s },
+  ];
+
+  // Subtle dark band between strips for crisp automotive curve definition
+  ctx.fillStyle = `rgba(28, 36, 34, ${0.22 * s})`;
+  ctx.fillRect(0, h * 0.155, w, h * 0.045);
+  ctx.fillRect(0, h * 0.285, w, h * 0.04);
+
+  for (const st of strips) {
+    const y0 = (st.yCenter - st.height * 0.5) * h;
+    const y1 = (st.yCenter + st.height * 0.5) * h;
+    const g = ctx.createLinearGradient(0, y0, 0, y1);
+    g.addColorStop(0.0, 'rgba(242, 248, 245, 0)');
+    g.addColorStop(0.35, `rgba(242, 248, 245, ${st.alpha})`);
+    g.addColorStop(0.65, `rgba(242, 248, 245, ${st.alpha})`);
+    g.addColorStop(1.0, 'rgba(242, 248, 245, 0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, y0, w, y1 - y0);
   }
 }
 
@@ -151,7 +194,6 @@ export function createAtmosphere(
   const pmrem = new THREE.PMREMGenerator(renderer);
   pmrem.compileEquirectangularShader();
 
-  // Weak cool overcast directional light with soft PCF shadows following the car
   const sunLight = new THREE.DirectionalLight(0xc2d2d6, 0.65);
   sunLight.castShadow = true;
   sunLight.shadow.mapSize.set(1024, 1024);
@@ -167,17 +209,15 @@ export function createAtmosphere(
   group.add(sunLight);
   group.add(sunLight.target);
 
-  // Soft grey-green overcast hemisphere light
   const hemiLight = new THREE.HemisphereLight(0xbcc8c0, 0x354035, 1.15);
   group.add(hemiLight);
 
-  // Reusable fog & background instances (zero allocations when switching weather)
   const fog = new THREE.FogExp2(PRESETS.monsoon.fogColor, PRESETS.monsoon.fogDensity);
   const bgColor = new THREE.Color(PRESETS.monsoon.fogColor);
   scene.fog = fog;
   scene.background = bgColor;
 
-  // Reusable sky canvas & texture
+  // Natural overcast sky dome canvas & texture
   const skyCanvas = document.createElement('canvas');
   skyCanvas.width = 512;
   skyCanvas.height = 256;
@@ -185,6 +225,15 @@ export function createAtmosphere(
   const skyTex = new THREE.CanvasTexture(skyCanvas);
   skyTex.colorSpace = THREE.SRGBColorSpace;
   skyTex.mapping = THREE.EquirectangularReflectionMapping;
+
+  // Separate studio-strip canvas & texture for PMREM reflections
+  const envCanvas = document.createElement('canvas');
+  envCanvas.width = 512;
+  envCanvas.height = 256;
+  const envCtx = envCanvas.getContext('2d')!;
+  const envTex = new THREE.CanvasTexture(envCanvas);
+  envTex.colorSpace = THREE.SRGBColorSpace;
+  envTex.mapping = THREE.EquirectangularReflectionMapping;
 
   const skyGeo = new THREE.SphereGeometry(2800, 24, 16);
   const skyMat = new THREE.MeshBasicMaterial({
@@ -196,7 +245,6 @@ export function createAtmosphere(
   const skyDome = new THREE.Mesh(skyGeo, skyMat);
   group.add(skyDome);
 
-  // Thinner, shorter, more transparent rain streaks tightly around the camera
   const rainCount = 650;
   const rainPositions = new Float32Array(rainCount * 6);
   const rainSeeds = new Float32Array(rainCount * 3);
@@ -218,7 +266,6 @@ export function createAtmosphere(
   rainLines.frustumCulled = false;
   group.add(rainLines);
 
-  // 3D Snowflakes
   const snowCount = 700;
   const snowPositions = new Float32Array(snowCount * 3);
   const snowOffsets = new Float32Array(snowCount * 3);
@@ -263,7 +310,10 @@ export function createAtmosphere(
     drawOvercastSky(skyCanvas, skyCtx, cfg);
     skyTex.needsUpdate = true;
 
-    const envRT = pmrem.fromEquirectangular(skyTex);
+    drawStudioEnvMap(envCanvas, envCtx, cfg);
+    envTex.needsUpdate = true;
+
+    const envRT = pmrem.fromEquirectangular(envTex);
     if (currentEnvRT) currentEnvRT.dispose();
     currentEnvRT = envRT;
     scene.environment = envRT.texture;
@@ -282,7 +332,6 @@ export function createAtmosphere(
   ) => {
     skyDome.position.copy(cameraPos);
 
-    // Directional PCF soft shadow frustum tracks the car smoothly (zero allocations)
     sunLight.target.position.copy(focusPos);
     sunLight.position.set(
       focusPos.x + currentSunDir.x * 58,
@@ -317,6 +366,7 @@ export function createAtmosphere(
   const dispose = () => {
     if (currentEnvRT) currentEnvRT.dispose();
     skyTex.dispose();
+    envTex.dispose();
     skyGeo.dispose();
     skyMat.dispose();
     rainGeo.dispose();

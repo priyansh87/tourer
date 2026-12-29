@@ -12,7 +12,7 @@ import { VehiclePhysics } from './vehicle/physics';
 import { buildSupraCar } from './vehicle/carMesh';
 import { buildCockpit } from './vehicle/cockpit';
 import { buildVehicleEffects } from './vehicle/effects';
-import { CameraRig } from './camera/cameraRig';
+import { CameraRig, type OrbitView } from './camera/cameraRig';
 import { EngineAudio } from './audio/engineAudio';
 import { InputManager } from './input/inputManager';
 import { GameHud } from './ui/hud';
@@ -163,6 +163,9 @@ function main(): void {
     onQualityChange: (q) => {
       applyQuality(q);
     },
+    onOrbitViewChange: (view) => {
+      cameraRig.setOrbitView(view);
+    },
     onCycleCamera: () => {
       if (gameState === 'title') return;
       const mode = cameraRig.cycleDrivingMode();
@@ -203,6 +206,7 @@ function main(): void {
 
   // Clean resource disposal on unload
   window.addEventListener('beforeunload', () => {
+    car.dispose();
     post.dispose();
     atmosphere.dispose();
     road.dispose();
@@ -210,6 +214,23 @@ function main(): void {
     vegetation.dispose();
     props.dispose();
     renderer.dispose();
+  });
+
+  // Number keys 1–5 switch acceptance orbit views on the Title screen
+  const orbitKeyMap: Record<string, OrbitView> = {
+    Digit1: 'auto',
+    Digit2: 'side',
+    Digit3: 'rear',
+    Digit4: 'front',
+    Digit5: 'top',
+  };
+  window.addEventListener('keydown', (e) => {
+    if (gameState !== 'title') return;
+    const view = orbitKeyMap[e.code];
+    if (view) {
+      cameraRig.setOrbitView(view);
+      hud.setOrbitViewActive(view);
+    }
   });
 
   // Resize handler

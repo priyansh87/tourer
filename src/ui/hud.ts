@@ -10,10 +10,13 @@ import type {
 } from '../types';
 import { QUALITY_LABELS, WEATHER_LABELS } from '../types';
 
+import type { OrbitView } from '../camera/cameraRig';
+
 export interface HudCallbacks {
   onStart: (mode: GameMode, weather: WeatherPreset, quality: QualityPreset) => void;
   onWeatherChange: (weather: WeatherPreset) => void;
   onQualityChange: (quality: QualityPreset) => void;
+  onOrbitViewChange: (view: OrbitView) => void;
   onCycleCamera: () => void;
   onToggleMute: () => void;
   onResume: () => void;
@@ -106,7 +109,7 @@ export class GameHud {
         <div class="title-header">
           <div class="title-eyebrow">HIMACHAL SPECIAL STAGE · SS1</div>
           <div class="title-logo">MANALI<br/>TOURER</div>
-          <div class="title-sub">Solang Hairpins · 2.2 km · Gloss Black Mk4 Supra</div>
+          <div class="title-sub">Solang Hairpins · 2.2 km · Racing Green GT Sedan</div>
         </div>
 
         <div class="title-controls-panel">
@@ -145,15 +148,26 @@ export class GameHud {
           <button class="drive-cta" id="drive-cta">DRIVE STAGE →</button>
         </div>
 
-        <div class="controls-cheat">
-          <span><kbd>WASD</kbd> / <kbd>ARROWS</kbd> Drive</span>
-          <span><kbd>SPACE</kbd> Handbrake</span>
-          <span><kbd>C</kbd> Camera</span>
-          <span><kbd>R</kbd> Reset</span>
-          <span><kbd>L</kbd> Lights</span>
-          <span><kbd>H</kbd> Horn</span>
-          <span><kbd>M</kbd> Mute</span>
-          <span><kbd>ESC</kbd> Menu</span>
+        <div class="title-bottom-row">
+          <div class="controls-cheat">
+            <span><kbd>WASD</kbd> / <kbd>ARROWS</kbd> Drive</span>
+            <span><kbd>SPACE</kbd> Handbrake</span>
+            <span><kbd>C</kbd> Camera</span>
+            <span><kbd>R</kbd> Reset</span>
+            <span><kbd>L</kbd> Lights</span>
+            <span><kbd>H</kbd> Horn</span>
+            <span><kbd>M</kbd> Mute</span>
+            <span><kbd>ESC</kbd> Menu</span>
+          </div>
+
+          <div class="orbit-view-bar" id="orbit-view-pills">
+            <span class="option-label">Inspect</span>
+            <button class="pill-btn active" data-view="auto">Orbit</button>
+            <button class="pill-btn" data-view="side">Side</button>
+            <button class="pill-btn" data-view="rear">Rear</button>
+            <button class="pill-btn" data-view="front">Front</button>
+            <button class="pill-btn" data-view="top">Top</button>
+          </div>
         </div>
       </div>
 
@@ -281,6 +295,15 @@ export class GameHud {
       });
     });
 
+    // Wire orbit view acceptance pills
+    this.root.querySelectorAll('#orbit-view-pills .pill-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const view = (btn as HTMLElement).dataset.view as OrbitView;
+        this.setOrbitViewActive(view);
+        this.cb.onOrbitViewChange(view);
+      });
+    });
+
     // Wire weather pills
     this.root.querySelectorAll('#weather-pills .pill-btn').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -327,6 +350,12 @@ export class GameHud {
       b.classList.toggle('active', (b as HTMLElement).dataset.weather === this.weather);
     });
     this.weatherPill.textContent = WEATHER_LABELS[this.weather];
+  }
+
+  setOrbitViewActive(view: OrbitView): void {
+    this.root.querySelectorAll('#orbit-view-pills .pill-btn').forEach((b) => {
+      b.classList.toggle('active', (b as HTMLElement).dataset.view === view);
+    });
   }
 
   setPersonalBest(pb: StageRecord | null): void {

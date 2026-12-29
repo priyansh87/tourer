@@ -113,11 +113,11 @@ export function buildVehicleEffects(): VehicleEffects {
   ) => {
     const sinY = Math.sin(tel.yaw);
     const cosY = Math.cos(tel.yaw);
-    // Car forward = (sinY, 0, cosY), left = (cosY, 0, -sinY)
-    const rearL_x = carPos.x - sinY * 1.32 + cosY * 0.84;
-    const rearL_z = carPos.z - cosY * 1.32 - sinY * 0.84;
-    const rearR_x = carPos.x - sinY * 1.32 - cosY * 0.84;
-    const rearR_z = carPos.z - cosY * 1.32 + sinY * 0.84;
+    // Car forward = (sinY, 0, cosY), left = (cosY, 0, -sinY); rear axle at Z = -1.50, track = 0.805
+    const rearL_x = carPos.x - sinY * 1.50 + cosY * 0.805;
+    const rearL_z = carPos.z - cosY * 1.50 - sinY * 0.805;
+    const rearR_x = carPos.x - sinY * 1.50 - cosY * 0.805;
+    const rearR_z = carPos.z - cosY * 1.50 + sinY * 0.805;
 
     const isWet = tel.surface === 'wet_tarmac' || weather === 'monsoon';
     const isSnow = tel.surface === 'snow_shoulder' || weather === 'snow';

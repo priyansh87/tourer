@@ -192,6 +192,35 @@ body {
   justify-content: space-between;
 }
 
+.title-bottom-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.orbit-view-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-glass);
+  backdrop-filter: blur(10px);
+  border: 1px solid var(--border-glass);
+  border-radius: 10px;
+  padding: 6px 10px;
+}
+
+.orbit-view-bar .option-label {
+  margin-right: 4px;
+}
+
+.orbit-view-bar .pill-btn {
+  flex: 0 0 auto;
+  font-size: 13px;
+  padding: 5px 10px;
+}
+
 .controls-cheat {
   font-family: var(--font-mono);
   font-size: 11px;

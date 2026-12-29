@@ -1,8 +1,11 @@
 import * as THREE from 'three';
 import type { CameraMode, VehicleTelemetry } from '../types';
 
+export type OrbitView = 'auto' | 'side' | 'rear' | 'front' | 'top';
+
 export class CameraRig {
   mode: CameraMode = 'orbit';
+  orbitView: OrbitView = 'auto';
   private readonly camera: THREE.PerspectiveCamera;
   private readonly smoothPos = new THREE.Vector3();
   private readonly smoothLook = new THREE.Vector3();
@@ -37,6 +40,10 @@ export class CameraRig {
     if (mode === 'chase') this.initialized = false;
   }
 
+  setOrbitView(view: OrbitView): void {
+    this.orbitView = view;
+  }
+
   update(
     dt: number,
     carPos: THREE.Vector3,
@@ -53,19 +60,49 @@ export class CameraRig {
     }
 
     if (this.mode === 'orbit') {
-      // Dramatic low hero orbit showcasing the shining black Mk4 Supra in Manali
-      this.orbitAngle += dt * 0.22;
-      const dist = 5.4;
-      const height = 1.68 + Math.sin(time * 0.4) * 0.18;
-      this.desiredPos.set(
-        carPos.x + Math.sin(tel.yaw + this.orbitAngle) * dist,
-        carPos.y + height,
-        carPos.z + Math.cos(tel.yaw + this.orbitAngle) * dist
-      );
-      this.desiredLook.set(carPos.x, carPos.y + 0.72, carPos.z + 0.35);
-      this.camera.position.lerp(this.desiredPos, Math.min(1, dt * 4));
+      if (this.orbitView === 'auto') {
+        this.orbitAngle += dt * 0.22;
+        const dist = 5.6;
+        const height = 1.55 + Math.sin(time * 0.4) * 0.16;
+        this.desiredPos.set(
+          carPos.x + Math.sin(tel.yaw + this.orbitAngle) * dist,
+          carPos.y + height,
+          carPos.z + Math.cos(tel.yaw + this.orbitAngle) * dist
+        );
+        this.desiredLook.set(carPos.x, carPos.y + 0.68, carPos.z);
+        this.camera.fov += (48 - this.camera.fov) * Math.min(1, dt * 5);
+      } else if (this.orbitView === 'side') {
+        this.desiredPos
+          .copy(carPos)
+          .addScaledVector(this.left, 6.2)
+          .addScaledVector(this.upVec, 0.98);
+        this.desiredLook.set(carPos.x, carPos.y + 0.68, carPos.z);
+        this.camera.fov += (44 - this.camera.fov) * Math.min(1, dt * 6);
+      } else if (this.orbitView === 'rear') {
+        this.desiredPos
+          .copy(carPos)
+          .addScaledVector(this.fwd, -4.85)
+          .addScaledVector(this.upVec, 1.02);
+        this.desiredLook.set(carPos.x, carPos.y + 0.64, carPos.z);
+        this.camera.fov += (46 - this.camera.fov) * Math.min(1, dt * 6);
+      } else if (this.orbitView === 'front') {
+        this.desiredPos
+          .copy(carPos)
+          .addScaledVector(this.fwd, 5.05)
+          .addScaledVector(this.upVec, 0.94);
+        this.desiredLook.set(carPos.x, carPos.y + 0.60, carPos.z);
+        this.camera.fov += (46 - this.camera.fov) * Math.min(1, dt * 6);
+      } else {
+        // Top-down plan view showcasing rounded nose/tail and cabin tumblehome
+        this.desiredPos
+          .copy(carPos)
+          .addScaledVector(this.upVec, 6.8)
+          .addScaledVector(this.left, 0.08);
+        this.desiredLook.set(carPos.x, carPos.y + 0.4, carPos.z);
+        this.camera.fov += (46 - this.camera.fov) * Math.min(1, dt * 6);
+      }
+      this.camera.position.lerp(this.desiredPos, Math.min(1, dt * 6));
       this.camera.lookAt(this.desiredLook);
-      this.camera.fov += (50 - this.camera.fov) * Math.min(1, dt * 5);
       this.camera.updateProjectionMatrix();
       return;
     }
