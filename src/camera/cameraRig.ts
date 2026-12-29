@@ -23,6 +23,8 @@ export class CameraRig {
   private readonly fwdFlat = new THREE.Vector3();
   private readonly leftFlat = new THREE.Vector3();
   private readonly worldUp = new THREE.Vector3(0, 1, 0);
+  private readonly localPos = new THREE.Vector3();
+  private readonly localLook = new THREE.Vector3();
 
   constructor(camera: THREE.PerspectiveCamera) {
     this.camera = camera;
@@ -37,8 +39,9 @@ export class CameraRig {
   }
 
   cycleDrivingMode(): CameraMode {
-    if (this.mode === 'chase') this.mode = 'hood';
-    else if (this.mode === 'hood') this.mode = 'cockpit';
+    if (this.mode === 'chase') this.mode = 'driver';
+    else if (this.mode === 'driver') this.mode = 'dashcam';
+    else if (this.mode === 'dashcam') this.mode = 'hood';
     else this.mode = 'chase';
     this.initialized = false;
     return this.mode;
@@ -106,7 +109,8 @@ export class CameraRig {
     carQuat: THREE.Quaternion,
     carHeave: number,
     tel: VehicleTelemetry,
-    time: number
+    time: number,
+    bodyGroup: THREE.Object3D | null = null
   ): void {
     this.fwd.set(0, 0, 1).applyQuaternion(carQuat);
     this.left.set(1, 0, 0).applyQuaternion(carQuat);
@@ -178,26 +182,56 @@ export class CameraRig {
       return;
     }
 
-    if (this.mode === 'cockpit') {
-      // Right-Hand-Drive driver seat oriented directly to interpolated road-aligned quaternion
-      const swayX = Math.max(-0.06, Math.min(0.06, tel.roll * 0.8));
-      const bump = this.shake * 0.03 * Math.sin(time * 42);
-      this.desiredPos
-        .copy(carPos)
-        .addScaledVector(this.left, -0.34 + swayX)
-        .addScaledVector(this.fwd, -0.12)
-        .addScaledVector(this.carUp, 1.13 + carHeave + bump);
-
-      const lookAhead = 28;
-      this.desiredLook
-        .copy(this.desiredPos)
-        .addScaledVector(this.fwd, lookAhead)
-        .addScaledVector(this.left, tel.slipAngle * 6.5)
-        .addScaledVector(this.carUp, -1.1);
-
+    if (this.mode === 'driver') {
+      // LHD Aston Martin DB12 driver head position inside the GLB interior
+      const swayX = Math.max(-0.045, Math.min(0.045, -tel.roll * 0.55));
+      const bump = this.shake * 0.025 * Math.sin(time * 42);
+      if (bodyGroup) {
+        this.localPos.set(0.386 + swayX, 1.065 + bump, -0.34);
+        this.localLook.set(0.386 + tel.slipAngle * 3.2, 0.96, 18.0);
+        this.desiredPos.copy(this.localPos).applyMatrix4(bodyGroup.matrixWorld);
+        this.desiredLook.copy(this.localLook).applyMatrix4(bodyGroup.matrixWorld);
+      } else {
+        this.desiredPos
+          .copy(carPos)
+          .addScaledVector(this.left, 0.386 + swayX)
+          .addScaledVector(this.fwd, -0.34)
+          .addScaledVector(this.carUp, 1.065 + carHeave + bump);
+        this.desiredLook
+          .copy(this.desiredPos)
+          .addScaledVector(this.fwd, 18.34)
+          .addScaledVector(this.left, tel.slipAngle * 3.2)
+          .addScaledVector(this.carUp, -0.105);
+      }
       this.camera.position.copy(this.desiredPos);
       this.camera.lookAt(this.desiredLook);
-      const targetFov = 68 + Math.min(10, tel.speedKmh * 0.055);
+      const targetFov = 62 + Math.min(8, tel.speedKmh * 0.032);
+      this.camera.fov = damp(this.camera.fov, targetFov, 8, dt);
+      this.camera.updateProjectionMatrix();
+      return;
+    }
+
+    if (this.mode === 'dashcam') {
+      // Mounted inside behind the center of the front windscreen looking forward
+      const bump = this.shake * 0.02 * Math.sin(time * 42);
+      if (bodyGroup) {
+        this.localPos.set(0.0, 1.11 + bump * 0.5, 0.36);
+        this.localLook.set(0.0, 0.92, 24.0);
+        this.desiredPos.copy(this.localPos).applyMatrix4(bodyGroup.matrixWorld);
+        this.desiredLook.copy(this.localLook).applyMatrix4(bodyGroup.matrixWorld);
+      } else {
+        this.desiredPos
+          .copy(carPos)
+          .addScaledVector(this.fwd, 0.36)
+          .addScaledVector(this.carUp, 1.11 + carHeave + bump * 0.5);
+        this.desiredLook
+          .copy(this.desiredPos)
+          .addScaledVector(this.fwd, 23.64)
+          .addScaledVector(this.carUp, -0.19);
+      }
+      this.camera.position.copy(this.desiredPos);
+      this.camera.lookAt(this.desiredLook);
+      const targetFov = 72 + Math.min(10, tel.speedKmh * 0.04);
       this.camera.fov = damp(this.camera.fov, targetFov, 8, dt);
       this.camera.updateProjectionMatrix();
       return;

@@ -1033,3 +1033,53 @@ body {
 .tc-btn-secondary:hover {
   background: rgba(255, 255, 255, 0.16);
 }
+
+/* ---------- PHYSICS DEBUG OVERLAY (KEY P) ---------- */
+.debug-overlay {
+  position: fixed;
+  left: 24px;
+  bottom: 24px;
+  z-index: 40;
+  pointer-events: none;
+  background: rgba(7, 10, 14, 0.84);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-left: 3px solid var(--accent);
+  border-radius: 9px;
+  padding: 10px 14px;
+  min-width: 248px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: #dbe4ee;
+}
+
+.dbg-title {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--accent);
+  margin-bottom: 6px;
+}
+
+.dbg-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 14px;
+}
+
+.dbg-k {
+  color: #8b99a8;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+}
+
+.dbg-v {
+  text-align: right;
+  font-weight: 700;
+  color: #f0f5fa;
+}
+
+.dbg-v.dbg-warn {
+  color: #ff584d;
+}

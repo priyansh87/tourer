@@ -3,6 +3,7 @@ import type {
   GameMode,
   GameState,
   PaceNote,
+  PhysicsDebugStats,
   QualityPreset,
   StageRecord,
   VehicleTelemetry,
@@ -120,6 +121,27 @@ export class GameHud {
   private driveCta!: HTMLButtonElement;
   private modelReady = false;
 
+  private debugEl!: HTMLElement;
+  private dbgVals!: {
+    thr: HTMLElement;
+    brk: HTMLElement;
+    gear: HTMLElement;
+    rpm: HTMLElement;
+    boost: HTMLElement;
+    spd: HTMLElement;
+    vLong: HTMLElement;
+    vLat: HTMLElement;
+    steer: HTMLElement;
+    fEng: HTMLElement;
+    drag: HTMLElement;
+    aero: HTMLElement;
+    roll: HTMLElement;
+    slope: HTMLElement;
+    surf: HTMLElement;
+    col: HTMLElement;
+    nan: HTMLElement;
+  };
+
   constructor(root: HTMLElement, cb: HudCallbacks) {
     this.root = root;
     this.cb = cb;
@@ -199,6 +221,7 @@ export class GameHud {
             <span><kbd>L</kbd> Lights</span>
             <span><kbd>H</kbd> Horn</span>
             <span><kbd>M</kbd> Mute</span>
+            <span><kbd>P</kbd> Debug</span>
             <span><kbd>ESC</kbd> Menu</span>
           </div>
 
@@ -340,6 +363,27 @@ export class GameHud {
       <div class="modal-backdrop hidden" id="finish-modal">
         <div class="time-card" id="finish-card-inner"></div>
       </div>
+
+      <!-- DEBUG OVERLAY (KEY P) -->
+      <div class="debug-overlay hidden" id="debug-overlay">
+        <div class="dbg-title">PHYSICS DEBUG [P]</div>
+        <div class="dbg-grid">
+          <span class="dbg-k">THROTTLE</span><span class="dbg-v" id="dbg-thr">0.00</span>
+          <span class="dbg-k">BRAKE</span><span class="dbg-v" id="dbg-brk">0.00</span>
+          <span class="dbg-k">GEAR / RPM</span><span class="dbg-v"><span id="dbg-gear">1</span> · <span id="dbg-rpm">900</span></span>
+          <span class="dbg-k">TURBO</span><span class="dbg-v" id="dbg-boost">0.0 PSI</span>
+          <span class="dbg-k">SPEED</span><span class="dbg-v" id="dbg-spd">0.0 KM/H</span>
+          <span class="dbg-k">V_LONG / LAT</span><span class="dbg-v"><span id="dbg-vlong">0.0</span> / <span id="dbg-vlat">0.0</span> m/s</span>
+          <span class="dbg-k">WHEEL STEER</span><span class="dbg-v" id="dbg-steer">0.0 deg</span>
+          <span class="dbg-k">ENGINE F</span><span class="dbg-v" id="dbg-feng">0 N</span>
+          <span class="dbg-k">TOTAL DRAG</span><span class="dbg-v" id="dbg-drag">0 N</span>
+          <span class="dbg-k">AERO / ROLL</span><span class="dbg-v"><span id="dbg-aero">0</span> / <span id="dbg-roll">0</span> N</span>
+          <span class="dbg-k">SLOPE F</span><span class="dbg-v" id="dbg-slope">0 N</span>
+          <span class="dbg-k">SURFACE</span><span class="dbg-v" id="dbg-surf">wet_tarmac</span>
+          <span class="dbg-k">COLLIDING</span><span class="dbg-v" id="dbg-col">NO</span>
+          <span class="dbg-k">NAN GUARD</span><span class="dbg-v" id="dbg-nan">OK</span>
+        </div>
+      </div>
     `;
 
     this.titleEl = this.root.querySelector('#title-overlay')!;
@@ -386,6 +430,27 @@ export class GameHud {
     this.lsRetryBtn = this.root.querySelector('#ls-retry-btn')!;
     this.lsRetryBtn.addEventListener('click', () => window.location.reload());
     this.driveCta = this.root.querySelector('#drive-cta')!;
+
+    this.debugEl = this.root.querySelector('#debug-overlay')!;
+    this.dbgVals = {
+      thr: this.root.querySelector('#dbg-thr')!,
+      brk: this.root.querySelector('#dbg-brk')!,
+      gear: this.root.querySelector('#dbg-gear')!,
+      rpm: this.root.querySelector('#dbg-rpm')!,
+      boost: this.root.querySelector('#dbg-boost')!,
+      spd: this.root.querySelector('#dbg-spd')!,
+      vLong: this.root.querySelector('#dbg-vlong')!,
+      vLat: this.root.querySelector('#dbg-vlat')!,
+      steer: this.root.querySelector('#dbg-steer')!,
+      fEng: this.root.querySelector('#dbg-feng')!,
+      drag: this.root.querySelector('#dbg-drag')!,
+      aero: this.root.querySelector('#dbg-aero')!,
+      roll: this.root.querySelector('#dbg-roll')!,
+      slope: this.root.querySelector('#dbg-slope')!,
+      surf: this.root.querySelector('#dbg-surf')!,
+      col: this.root.querySelector('#dbg-col')!,
+      nan: this.root.querySelector('#dbg-nan')!,
+    };
 
     // Wire mode pills
     this.root.querySelectorAll('#mode-pills .pill-btn').forEach((btn) => {
@@ -560,6 +625,38 @@ export class GameHud {
 
   setMuted(muted: boolean): void {
     this.mutePill.textContent = muted ? 'MUTED' : 'SFX ON';
+  }
+
+  toggleDebugOverlay(): boolean {
+    const hidden = this.debugEl.classList.toggle('hidden');
+    return !hidden;
+  }
+
+  isDebugOverlayVisible(): boolean {
+    return !this.debugEl.classList.contains('hidden');
+  }
+
+  updateDebugOverlay(stats: PhysicsDebugStats): void {
+    const v = this.dbgVals;
+    v.thr.textContent = stats.throttle.toFixed(2);
+    v.brk.textContent = stats.brake.toFixed(2);
+    v.gear.textContent = stats.gear === -1 ? 'R' : `${stats.gear}`;
+    v.rpm.textContent = `${Math.round(stats.rpm)}`;
+    v.boost.textContent = `${stats.boostPsi.toFixed(1)} PSI`;
+    v.spd.textContent = `${stats.speedKmh.toFixed(1)} KM/H`;
+    v.vLong.textContent = stats.vLongMs.toFixed(2);
+    v.vLat.textContent = stats.vLatMs.toFixed(2);
+    v.steer.textContent = `${stats.visualSteerDeg.toFixed(1)} deg`;
+    v.fEng.textContent = `${Math.round(stats.engineForceN)} N`;
+    v.drag.textContent = `${Math.round(stats.totalDragN)} N`;
+    v.aero.textContent = `${Math.round(stats.aeroDragN)}`;
+    v.roll.textContent = `${Math.round(stats.rollingDragN)}`;
+    v.slope.textContent = `${Math.round(stats.slopeForceN)} N`;
+    v.surf.textContent = stats.surface;
+    v.col.textContent = stats.colliding ? 'YES' : 'NO';
+    v.col.classList.toggle('dbg-warn', stats.colliding);
+    v.nan.textContent = stats.nanGuardTriggered ? 'TRIPPED' : 'OK';
+    v.nan.classList.toggle('dbg-warn', stats.nanGuardTriggered);
   }
 
   showSplitToast(text: string, tone: 'fast' | 'slow' | 'info'): void {

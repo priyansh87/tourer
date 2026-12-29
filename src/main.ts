@@ -12,7 +12,6 @@ import { createInterpolatedPose, VehiclePhysics } from './vehicle/physics';
 import { loadCarModel, type CarModel } from './vehicle/carModel';
 import { loadGasStation, type GasStationAssets } from './world/gasStation';
 import { GAS_STATION_UNLOAD_S, STAGE_START_LINE_S } from './world/gasStationConfig';
-import { buildCockpit } from './vehicle/cockpit';
 import { buildVehicleEffects } from './vehicle/effects';
 import { CameraRig, type OrbitView } from './camera/cameraRig';
 import { EngineAudio } from './audio/engineAudio';
@@ -41,7 +40,6 @@ function savePb(record: StageRecord): void {
 
 function main(): void {
   const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
-  const windshieldCanvas = document.getElementById('windshield-canvas') as HTMLCanvasElement;
   const hudRoot = document.getElementById('hud-root') as HTMLElement;
 
   const getPixelRatio = () => Math.min(window.devicePixelRatio || 1, 2);
@@ -60,7 +58,7 @@ function main(): void {
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.2, 4200);
+  const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.05, 4200);
   const post = createPostProcessing(renderer, scene, camera);
   post.setSize(window.innerWidth, window.innerHeight, initialPr);
 
@@ -83,13 +81,12 @@ function main(): void {
   const props = buildWorldProps(track);
   scene.add(props.group);
 
-  // Vehicle physics, cockpit & tyre effects (GLB car loads asynchronously below)
+  // Vehicle physics & tyre effects (GLB car loads asynchronously below)
   const physics = new VehiclePhysics(track);
   const renderPose = createInterpolatedPose();
   let car: CarModel | null = null;
   let gasStation: GasStationAssets | null = null;
   let stationReloading = false;
-  const cockpit = buildCockpit(windshieldCanvas);
 
   const effects = buildVehicleEffects(track);
   scene.add(effects.group);
@@ -203,7 +200,6 @@ function main(): void {
     introTimer = 0;
     resetFrameClock();
 
-    car.setCockpitVisibility(false);
     hud.setCameraLabel('chase');
     props.setStartLight('amber');
 
@@ -234,7 +230,6 @@ function main(): void {
     onCycleCamera: () => {
       if (gameState === 'title' || !car) return;
       const mode = cameraRig.cycleDrivingMode();
-      car.setCockpitVisibility(mode === 'cockpit');
       hud.setCameraLabel(mode);
     },
     onToggleMute: () => {
@@ -264,7 +259,6 @@ function main(): void {
       resetFrameClock();
       cameraRig.setMode('orbit');
       cameraRig.snap();
-      if (car) car.setCockpitVisibility(false);
       props.setStartLight('off');
       hud.setPersonalBest(personalBest);
       hud.setState('title', gameMode);
@@ -300,20 +294,21 @@ function main(): void {
       gasStation.setWeather(weather);
       scene.add(gasStation.group);
       scene.add(car.root);
-      car.bodyGroup.add(cockpit.group);
       car.setWireframe(wireframeOn);
 
       // Sync first frame before fading out loading screen so car + station appear instantly
       physics.getInterpolatedPose(1, renderPose);
       const tel = physics.getTelemetry();
       car.update(tel, renderPose, 0);
+      car.root.updateMatrixWorld(true);
       cameraRig.update(
         0.016,
         renderPose.position,
         renderPose.quaternion,
         renderPose.heave,
         tel,
-        0
+        0,
+        car.bodyGroup
       );
       gasStation.update(0.016, 0);
       atmosphere.update(0.016, camera.position, renderPose.position, 0);
@@ -380,10 +375,10 @@ function main(): void {
     renderer.setPixelRatio(pr);
     renderer.setSize(w, h);
     post.setSize(w, h, pr);
-    cockpit.resize(w, h);
   });
 
   // Fixed-timestep simulation loop (120 Hz physics with interpolated render poses)
+  let debugLogTimer = 0;
   const loop = (now: number) => {
     requestAnimationFrame(loop);
     const rawDt = (now - lastTs) / 1000;
@@ -402,6 +397,10 @@ function main(): void {
       hud.setMuted(audio.toggleMute());
     }
 
+    if (input.debugPressed) {
+      hud.toggleDebugOverlay();
+    }
+
     if (gameState === 'driving' || gameState === 'countdown') {
       if (input.pausePressed) {
         gameState = 'paused';
@@ -409,7 +408,6 @@ function main(): void {
       }
       if (input.cameraPressed && car) {
         const mode = cameraRig.cycleDrivingMode();
-        car.setCockpitVisibility(mode === 'cockpit');
         hud.setCameraLabel(mode);
       }
       if (input.headlightsPressed) {
@@ -560,16 +558,11 @@ function main(): void {
     physics.getInterpolatedPose(alpha, renderPose);
     const tel = physics.getTelemetry();
 
-    // 2. Car visuals (interpolated pose)
+    // 2. Car visuals (interpolated pose) + refresh bodyGroup world matrix for interior cameras
     if (car) {
       car.update(tel, renderPose, elapsedClock);
+      car.root.updateMatrixWorld(true);
     }
-    cockpit.update(
-      tel,
-      frameDt,
-      weather,
-      cameraRig.mode === 'cockpit' && gameState !== 'title' && gameState !== 'intro'
-    );
 
     // 3. Camera (follows interpolated pose) + followers & GPU particles
     if (gameState === 'intro') {
@@ -587,7 +580,8 @@ function main(): void {
         renderPose.quaternion,
         renderPose.heave,
         tel,
-        elapsedClock
+        elapsedClock,
+        car ? car.bodyGroup : null
       );
     }
     effects.update(
@@ -613,10 +607,23 @@ function main(): void {
       input.horn
     );
 
-    // Update DOM HUD
+    // Update DOM HUD & periodic 0.5 s physics log
     if (gameState === 'driving' || gameState === 'countdown') {
       const active = getActivePaceNote(paceNotes, tel.s, tel.speedMs);
       hud.update(frameDt, tel, stageTime, active.note, active.distanceM);
+    }
+    if (gameState === 'driving') {
+      debugLogTimer += frameDt;
+      if (debugLogTimer >= 0.5) {
+        debugLogTimer -= 0.5;
+        const d = physics.getDebugStats();
+        console.log(
+          `[PHYS] thr=${d.throttle.toFixed(2)} gear=${d.gear} rpm=${Math.round(d.rpm)} fEng=${Math.round(d.engineForceN)}N drag=${Math.round(d.totalDragN)}N (aero=${Math.round(d.aeroDragN)} roll=${Math.round(d.rollingDragN)}) spd=${d.speedKmh.toFixed(1)}km/h vLat=${d.vLatMs.toFixed(2)}m/s steer=${d.visualSteerDeg.toFixed(1)}deg`
+        );
+      }
+    }
+    if (hud.isDebugOverlayVisible()) {
+      hud.updateDebugOverlay(physics.getDebugStats());
     }
 
     // 4. Render

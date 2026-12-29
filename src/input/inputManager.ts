@@ -18,6 +18,7 @@ export class InputManager {
     headlightsPressed: false,
     mutePressed: false,
     pausePressed: false,
+    debugPressed: false,
     usingGamepad: false,
   };
 
@@ -46,6 +47,12 @@ export class InputManager {
     window.addEventListener('blur', () => {
       this.keys.clear();
     });
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) {
+        this.keys.clear();
+      }
+    });
   }
 
   sample(dt: number): InputState {
@@ -70,7 +77,8 @@ export class InputManager {
     let resetPressed = this.consume('KeyR');
     const headlightsPressed = this.consume('KeyL');
     const mutePressed = this.consume('KeyM');
-    const pausePressed = this.consume('Escape') || this.consume('KeyP');
+    const pausePressed = this.consume('Escape');
+    const debugPressed = this.consume('KeyP');
 
     // Optional Gamepad API analog support (no closure/array allocation)
     const pads = navigator.getGamepads ? navigator.getGamepads() : EMPTY_PADS;
@@ -116,6 +124,7 @@ export class InputManager {
     out.headlightsPressed = headlightsPressed;
     out.mutePressed = mutePressed;
     out.pausePressed = pausePressed;
+    out.debugPressed = debugPressed;
     out.usingGamepad = usingGamepad;
     return out;
   }

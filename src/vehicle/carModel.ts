@@ -11,7 +11,6 @@ export interface CarModel {
   headlightL: THREE.SpotLight;
   headlightR: THREE.SpotLight;
   update(telemetry: VehicleTelemetry, pose: InterpolatedPose, time: number): void;
-  setCockpitVisibility(inCockpit: boolean): void;
   setWireframe(enabled: boolean): void;
   dispose(): void;
 }
@@ -120,6 +119,209 @@ function splitLightMeshByZ(
   geo.addGroup(0, frontIndices.length, 0);
   geo.addGroup(frontIndices.length, tailIndices.length, 1);
   mesh.material = [frontMat, tailMat];
+}
+
+function findNodeByNameOrPattern(
+  root: THREE.Object3D,
+  exact: string,
+  pattern: RegExp
+): THREE.Object3D | null {
+  const direct = root.getObjectByName(exact);
+  if (direct) return direct;
+  const sanitized = root.getObjectByName(THREE.PropertyBinding.sanitizeNodeName(exact));
+  if (sanitized) return sanitized;
+  let found: THREE.Object3D | null = null;
+  root.traverse((obj) => {
+    if (!found && pattern.test(obj.name)) {
+      found = obj;
+    }
+  });
+  return found;
+}
+
+const SW_CENTER_X = 0.386;
+const SW_CENTER_Y = 0.891;
+const SW_CENTER_Z = 0.095;
+const SW_TILT_X = 0.234; // +13.4 deg matching measured GLB steering column
+const SW_RADIUS = 0.205;
+
+/**
+ * Extracts steering-wheel triangles baked inside static GLB interior meshes
+ * into a dedicated pivot group so the model's real steering wheel rotates with input.
+ */
+function extractSteeringWheel(
+  model: THREE.Object3D,
+  bodyGroup: THREE.Group,
+  steeringWheelSpin: THREE.Group
+): THREE.BufferGeometry[] {
+  bodyGroup.updateMatrixWorld(true);
+  const invBody = new THREE.Matrix4().copy(bodyGroup.matrixWorld).invert();
+  const invSpin = new THREE.Matrix4().copy(steeringWheelSpin.matrixWorld).invert();
+  const toBody = new THREE.Matrix4();
+  const toSpin = new THREE.Matrix4();
+  const normalMat = new THREE.Matrix3();
+  const v0 = new THREE.Vector3();
+  const v1 = new THREE.Vector3();
+  const v2 = new THREE.Vector3();
+  const nTmp = new THREE.Vector3();
+
+  const candidateMeshes: THREE.Mesh[] = [];
+  const nameFilter =
+    /Coloured_Material1|InteriorA_Material1|int_Color|Base_Material1|GrilleNoAlpha5/i;
+  model.traverse((obj) => {
+    if (obj instanceof THREE.Mesh && nameFilter.test(obj.name)) {
+      candidateMeshes.push(obj);
+    }
+  });
+
+  const extractedGeos: THREE.BufferGeometry[] = [];
+  for (let mIdx = 0; mIdx < candidateMeshes.length; mIdx++) {
+    const mesh = candidateMeshes[mIdx];
+    const geo = mesh.geometry;
+    const pos = geo.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (!pos) continue;
+    const nrm = geo.getAttribute('normal') as THREE.BufferAttribute | undefined;
+    const uv = geo.getAttribute('uv') as THREE.BufferAttribute | undefined;
+    const idx = geo.getIndex();
+
+    toBody.multiplyMatrices(invBody, mesh.matrixWorld);
+    toSpin.multiplyMatrices(invSpin, mesh.matrixWorld);
+    normalMat.getNormalMatrix(toSpin);
+
+    const triCount = idx ? Math.floor(idx.count / 3) : Math.floor(pos.count / 3);
+    const keepIdx: number[] = [];
+    const swPos: number[] = [];
+    const swNrm: number[] = [];
+    const swUv: number[] = [];
+    let moved = 0;
+
+    for (let t = 0; t < triCount; t++) {
+      const i0 = idx ? idx.getX(t * 3) : t * 3;
+      const i1 = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+
+      v0.fromBufferAttribute(pos, i0).applyMatrix4(toBody);
+      v1.fromBufferAttribute(pos, i1).applyMatrix4(toBody);
+      v2.fromBufferAttribute(pos, i2).applyMatrix4(toBody);
+
+      const cx = (v0.x + v1.x + v2.x) / 3;
+      const cy = (v0.y + v1.y + v2.y) / 3;
+      const cz = (v0.z + v1.z + v2.z) / 3;
+      const r = Math.hypot(cx - SW_CENTER_X, cy - SW_CENTER_Y);
+
+      if (cz >= 0.015 && cz <= 0.195 && cy >= 0.705 && cy <= 1.075 && r <= SW_RADIUS) {
+        moved++;
+        const verts = [i0, i1, i2];
+        for (let k = 0; k < 3; k++) {
+          const vi = verts[k];
+          v0.fromBufferAttribute(pos, vi).applyMatrix4(toSpin);
+          swPos.push(v0.x, v0.y, v0.z);
+          if (nrm) {
+            nTmp.fromBufferAttribute(nrm, vi).applyMatrix3(normalMat).normalize();
+            swNrm.push(nTmp.x, nTmp.y, nTmp.z);
+          }
+          if (uv) {
+            swUv.push(uv.getX(vi), uv.getY(vi));
+          }
+        }
+      } else {
+        keepIdx.push(i0, i1, i2);
+      }
+    }
+
+    if (moved === 0) continue;
+
+    // Remove extracted steering wheel triangles from static interior mesh
+    const keepArr =
+      pos.count > 65535 ? new Uint32Array(keepIdx) : new Uint16Array(keepIdx);
+    geo.setIndex(new THREE.BufferAttribute(keepArr, 1));
+
+    const swGeo = new THREE.BufferGeometry();
+    swGeo.setAttribute('position', new THREE.Float32BufferAttribute(swPos, 3));
+    if (swNrm.length > 0) {
+      swGeo.setAttribute('normal', new THREE.Float32BufferAttribute(swNrm, 3));
+    } else {
+      swGeo.computeVertexNormals();
+    }
+    if (swUv.length > 0) {
+      swGeo.setAttribute('uv', new THREE.Float32BufferAttribute(swUv, 2));
+    }
+    extractedGeos.push(swGeo);
+
+    const swMesh = new THREE.Mesh(swGeo, mesh.material);
+    swMesh.castShadow = false;
+    swMesh.receiveShadow = true;
+    steeringWheelSpin.add(swMesh);
+  }
+
+  return extractedGeos;
+}
+
+function drawClusterScreen(
+  ctx: CanvasRenderingContext2D,
+  speedInt: number,
+  gearText: string,
+  rpmNorm: number,
+  boostPsi: number,
+  maxBoostPsi: number
+): void {
+  const w = 512;
+  const h = 192;
+  ctx.fillStyle = '#070a0f';
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle Aston-style dark frame
+  ctx.strokeStyle = '#1e2934';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, w - 8, h - 8);
+
+  // Top RPM bar synced with HUD
+  const barX = 24;
+  const barY = 20;
+  const barW = w - 48;
+  const barH = 18;
+  ctx.fillStyle = '#182028';
+  ctx.fillRect(barX, barY, barW, barH);
+  const clampedRpm = Math.max(0.03, Math.min(1, rpmNorm));
+  const rpmGrad = ctx.createLinearGradient(barX, 0, barX + barW, 0);
+  rpmGrad.addColorStop(0.0, '#27d980');
+  rpmGrad.addColorStop(0.68, '#f5c231');
+  rpmGrad.addColorStop(0.88, '#ff5b2e');
+  rpmGrad.addColorStop(1.0, '#ff2626');
+  ctx.fillStyle = rpmGrad;
+  ctx.fillRect(barX, barY, barW * clampedRpm, barH);
+
+  // Center digital speed (single source of truth with HUD)
+  ctx.fillStyle = '#f4f8fc';
+  ctx.font = '800 84px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(`${speedInt}`, w * 0.5, 132);
+  ctx.fillStyle = '#8b99aa';
+  ctx.font = '700 22px sans-serif';
+  ctx.fillText('KM/H', w * 0.5, 166);
+
+  // Left gear indicator
+  ctx.fillStyle = '#f5c231';
+  ctx.font = '800 72px monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText(gearText, 36, 136);
+  ctx.fillStyle = '#7e8c9d';
+  ctx.font = '700 18px sans-serif';
+  ctx.fillText('GEAR', 36, 166);
+
+  // Right boost readout
+  const boostFrac = Math.max(0, Math.min(1, boostPsi / maxBoostPsi));
+  ctx.fillStyle = '#4ad0ff';
+  ctx.font = '700 36px monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText(`${Math.round(boostPsi)}`, w - 36, 126);
+  ctx.fillStyle = '#7e8c9d';
+  ctx.font = '700 18px sans-serif';
+  ctx.fillText('PSI', w - 36, 152);
+  ctx.fillStyle = '#18242e';
+  ctx.fillRect(w - 134, 162, 98, 8);
+  ctx.fillStyle = '#38c7ff';
+  ctx.fillRect(w - 134, 162, 98 * boostFrac, 8);
 }
 
 function applyAnisotropy(mat: THREE.Material, aniso: number): void {
@@ -255,12 +457,12 @@ export async function loadCarModel(
         return phys;
       }
 
-      // Transparent reflective windows & light covers
+      // Transparent reflective windows & light covers (clear enough for driver/dashcam POV)
       if (/Window_Material|light_glass/i.test(name)) {
         const isHeadLens = /light_glass/i.test(name);
         const phys = toPhysicalClone(m, {
           transparent: true,
-          opacity: isHeadLens ? 0.30 : 0.38,
+          opacity: isHeadLens ? 0.30 : 0.22,
           roughness: 0.04,
           metalness: 0.06,
           clearcoat: 1.0,
@@ -325,28 +527,59 @@ export async function loadCarModel(
     applyAnisotropy(mat, maxAnisotropy);
   }
 
-  // Create true-center wheel & caliper pivots
-  const wheelNodeNames: Array<{ name: string; isFront: boolean; caliperName: string }> = [
-    { name: '3DWheel Front L', isFront: true, caliperName: 'Calliper Front L_02' },
-    { name: '3DWheel Front R', isFront: true, caliperName: 'Calliper Front R_03' },
-    { name: '3DWheel Rear L', isFront: false, caliperName: 'Calliper Rear L_04' },
-    { name: '3DWheel Rear R', isFront: false, caliperName: 'Calliper Rear R_05' },
+  // Create true-center wheel & caliper pivots (handle GLTFLoader sanitized underscore names!)
+  const wheelNodeNames: Array<{
+    name: string;
+    pattern: RegExp;
+    isFront: boolean;
+    caliperName: string;
+    caliperPattern: RegExp;
+  }> = [
+    {
+      name: '3DWheel Front L',
+      pattern: /3DWheel[ _]Front[ _]L/i,
+      isFront: true,
+      caliperName: 'Calliper Front L_02',
+      caliperPattern: /Calliper[ _]Front[ _]L/i,
+    },
+    {
+      name: '3DWheel Front R',
+      pattern: /3DWheel[ _]Front[ _]R/i,
+      isFront: true,
+      caliperName: 'Calliper Front R_03',
+      caliperPattern: /Calliper[ _]Front[ _]R/i,
+    },
+    {
+      name: '3DWheel Rear L',
+      pattern: /3DWheel[ _]Rear[ _]L/i,
+      isFront: false,
+      caliperName: 'Calliper Rear L_04',
+      caliperPattern: /Calliper[ _]Rear[ _]L/i,
+    },
+    {
+      name: '3DWheel Rear R',
+      pattern: /3DWheel[ _]Rear[ _]R/i,
+      isFront: false,
+      caliperName: 'Calliper Rear R_05',
+      caliperPattern: /Calliper[ _]Rear[ _]R/i,
+    },
   ];
 
   const wheels: WheelRig[] = [];
   const wheelBox = new THREE.Box3();
   const wheelWorldCenter = new THREE.Vector3();
   const wheelLocalCenter = new THREE.Vector3();
-  const wheelWorldSize = new THREE.Vector3();
 
   for (const def of wheelNodeNames) {
-    const wheelObj = model.getObjectByName(def.name);
-    if (!wheelObj) continue;
+    const wheelObj = findNodeByNameOrPattern(model, def.name, def.pattern);
+    if (!wheelObj) {
+      console.warn(`Wheel node not found: ${def.name}`);
+      continue;
+    }
 
     root.updateMatrixWorld(true);
     wheelBox.setFromObject(wheelObj);
     wheelBox.getCenter(wheelWorldCenter);
-    wheelBox.getSize(wheelWorldSize);
 
     wheelLocalCenter.copy(wheelWorldCenter);
     bodyGroup.worldToLocal(wheelLocalCenter);
@@ -359,16 +592,61 @@ export async function loadCarModel(
     steerPivot.add(spinPivot);
     spinPivot.attach(wheelObj);
 
-    // Front calipers steer with the wheel but do NOT spin!
+    // Front calipers steer with the wheel (on steerPivot) but do NOT spin!
     if (def.isFront) {
-      const calObj = model.getObjectByName(def.caliperName);
+      const calObj = findNodeByNameOrPattern(model, def.caliperName, def.caliperPattern);
       if (calObj) {
         steerPivot.attach(calObj);
+      } else {
+        console.warn(`Front caliper node not found: ${def.caliperName}`);
       }
     }
 
     wheels.push({ steerPivot, spinPivot, isFront: def.isFront });
   }
+
+  if (wheels.length !== 4) {
+    console.warn(`Expected 4 wheels in car.glb, attached ${wheels.length}`);
+  }
+
+  // Extract GLB steering wheel into a rotating steering column pivot
+  const steeringColumnPivot = new THREE.Group();
+  steeringColumnPivot.name = 'steering-column-pivot';
+  steeringColumnPivot.position.set(SW_CENTER_X, SW_CENTER_Y, SW_CENTER_Z);
+  steeringColumnPivot.rotation.set(SW_TILT_X, 0, 0);
+  bodyGroup.add(steeringColumnPivot);
+
+  const steeringWheelSpin = new THREE.Group();
+  steeringWheelSpin.name = 'steering-wheel-spin';
+  steeringColumnPivot.add(steeringWheelSpin);
+  root.updateMatrixWorld(true);
+  const extractedSteeringGeos = extractSteeringWheel(model, bodyGroup, steeringWheelSpin);
+
+  // Live digital instrument cluster mounted in the DB12 binnacle (synced with HUD)
+  const clusterCanvas = document.createElement('canvas');
+  clusterCanvas.width = 512;
+  clusterCanvas.height = 192;
+  const clusterCtx = clusterCanvas.getContext('2d')!;
+  const clusterTex = new THREE.CanvasTexture(clusterCanvas);
+  clusterTex.colorSpace = THREE.SRGBColorSpace;
+  clusterTex.anisotropy = maxAnisotropy;
+  const clusterGeo = new THREE.PlaneGeometry(0.25, 0.092);
+  const clusterMat = new THREE.MeshBasicMaterial({
+    map: clusterTex,
+    toneMapped: false,
+  });
+  const clusterMesh = new THREE.Mesh(clusterGeo, clusterMat);
+  clusterMesh.name = 'incar-cluster-screen';
+  clusterMesh.position.set(0.386, 0.895, 0.352);
+  clusterMesh.lookAt(0.386, 1.065, -0.34);
+  bodyGroup.add(clusterMesh);
+
+  let lastClusterSpeed = -1;
+  let lastClusterGear = '';
+  let lastClusterRpmQ = -1;
+  let lastClusterBoostQ = -1;
+  drawClusterScreen(clusterCtx, 0, '1', 0.12, 0, 18);
+  clusterTex.needsUpdate = true;
 
   // Dual forward headlight beams
   const makeSpot = (x: number) => {
@@ -409,13 +687,42 @@ export async function loadCarModel(
     bodyGroup.position.y = pose.heave;
     bodyGroup.rotation.set(pose.suspPitch, 0, pose.suspRoll);
 
-    // Exact speed / radius wheel spin (0.371 m tyre radius) + front steering
+    // Exact distance / radius wheel spin (0.371 m tyre radius) + visual front steering (32 deg -> 8 deg)
     for (let i = 0; i < wheels.length; i++) {
       const w = wheels[i];
       w.spinPivot.rotation.x = pose.wheelSpin;
       if (w.isFront) {
-        w.steerPivot.rotation.y = pose.steerAngle;
+        w.steerPivot.rotation.y = pose.visualSteerAngle;
       }
+    }
+
+    // Rotate the GLB model's real steering wheel with smoothed input
+    steeringWheelSpin.rotation.z = -telemetry.steerInput * 2.4;
+
+    // Update live in-car digital cluster only when quantized values change (zero allocations)
+    const spdInt = Math.max(0, Math.round(telemetry.speedKmh));
+    const gearText = telemetry.gear === -1 ? 'R' : `${telemetry.gear}`;
+    const rpmQ = Math.round((telemetry.rpm / telemetry.redlineRpm) * 100);
+    const boostQ = Math.round(telemetry.boostPsi);
+    if (
+      spdInt !== lastClusterSpeed ||
+      gearText !== lastClusterGear ||
+      rpmQ !== lastClusterRpmQ ||
+      boostQ !== lastClusterBoostQ
+    ) {
+      lastClusterSpeed = spdInt;
+      lastClusterGear = gearText;
+      lastClusterRpmQ = rpmQ;
+      lastClusterBoostQ = boostQ;
+      drawClusterScreen(
+        clusterCtx,
+        spdInt,
+        gearText,
+        telemetry.rpm / telemetry.redlineRpm,
+        telemetry.boostPsi,
+        telemetry.maxBoostPsi
+      );
+      clusterTex.needsUpdate = true;
     }
 
     // Brighten ONLY tail lights when braking (triggers selective crimson bloom!)
@@ -439,13 +746,6 @@ export async function loadCarModel(
 
     headlightL.visible = telemetry.headlightsOn;
     headlightR.visible = telemetry.headlightsOn;
-  };
-
-  const setCockpitVisibility = (inCockpit: boolean) => {
-    exteriorShell.visible = !inCockpit;
-    for (const w of wheels) {
-      w.steerPivot.visible = !inCockpit;
-    }
   };
 
   const setWireframe = (enabled: boolean) => {
@@ -483,6 +783,12 @@ export async function loadCarModel(
     shadowGeo.dispose();
     shadowMat.dispose();
     shadowTex.dispose();
+    clusterGeo.dispose();
+    clusterMat.dispose();
+    clusterTex.dispose();
+    for (let i = 0; i < extractedSteeringGeos.length; i++) {
+      extractedSteeringGeos[i].dispose();
+    }
   };
 
   // Sanity log of scaled wheelbase/track constants matching physics
@@ -495,7 +801,6 @@ export async function loadCarModel(
     headlightL,
     headlightR,
     update,
-    setCockpitVisibility,
     setWireframe,
     dispose,
   };

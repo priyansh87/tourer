@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import type { TrackSpline } from '../track/spline';
-import type { InputState, SurfaceType, VehicleTelemetry, WeatherPreset } from '../types';
+import type {
+  InputState,
+  PhysicsDebugStats,
+  SurfaceType,
+  VehicleTelemetry,
+  WeatherPreset,
+} from '../types';
 import { damp, dampFactor } from '../utils/math';
 import {
   GAS_STATION_COLLIDERS,
@@ -9,8 +15,8 @@ import {
   isInStationForecourt,
 } from '../world/gasStationConfig';
 
-const GEAR_RATIOS = [0, 3.82, 2.36, 1.68, 1.31, 1.0, 0.79];
-const FINAL_DRIVE = 3.26;
+const GEAR_RATIOS = [0, 3.58, 2.46, 1.84, 1.44, 1.18, 0.96];
+const FINAL_DRIVE = 3.42;
 export const VEHICLE_SPECS = {
   wheelRadius: 0.371,
   wheelbase: 2.847,
@@ -24,6 +30,14 @@ const MASS = 1480; // kg
 const REDLINE_RPM = 7400;
 const IDLE_RPM = 900;
 const MAX_BOOST_PSI = 18.0;
+const DEG2RAD = Math.PI / 180;
+const LOW_SPEED_STEER_RAD = 32 * DEG2RAD; // 32 deg at low speed
+const HIGH_SPEED_STEER_RAD = 8 * DEG2RAD; // ~8 deg at high speed
+
+function smoothstep01(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
 
 function surfaceGrip(surface: SurfaceType, weather: WeatherPreset): number {
   switch (surface) {
@@ -54,6 +68,7 @@ export interface InterpolatedPose {
   heave: number;
   wheelSpin: number;
   steerAngle: number;
+  visualSteerAngle: number;
 }
 
 export function createInterpolatedPose(): InterpolatedPose {
@@ -65,6 +80,7 @@ export function createInterpolatedPose(): InterpolatedPose {
     heave: 0,
     wheelSpin: 0,
     steerAngle: 0,
+    visualSteerAngle: 0,
   };
 }
 
@@ -89,12 +105,16 @@ export class VehiclePhysics {
   private prevHeave = 0;
   private prevWheelSpin = 0;
   private prevSteerAngle = 0;
+  private prevVisualSteerAngle = 0;
   private smoothedRoadY = 0;
 
   rpm = IDLE_RPM;
   gear = 1;
   boostPsi = 0;
   steerAngle = 0;
+  visualSteerAngle = 0;
+  smoothedSteerInput = 0;
+  displaySpeedKmh = 0;
   slipAngle = 0;
   slipIntensity = 0;
   drifting = false;
@@ -109,6 +129,8 @@ export class VehiclePhysics {
   s = 0;
   lateralOffset = 0;
   offroadWarning = false;
+  colliding = false;
+  nanGuardTriggered = false;
 
   readonly events: PhysicsEvents = {
     blowOff: 0,
@@ -130,6 +152,26 @@ export class VehiclePhysics {
   private readonly tmpLeftOnRoad = new THREE.Vector3();
   private readonly tmpUpFlat = new THREE.Vector3(0, 1, 0);
   private readonly tmpBasisMat = new THREE.Matrix4();
+  private readonly debugStats: PhysicsDebugStats = {
+    throttle: 0,
+    brake: 0,
+    steerInput: 0,
+    visualSteerDeg: 0,
+    gear: 1,
+    rpm: IDLE_RPM,
+    boostPsi: 0,
+    engineForceN: 0,
+    aeroDragN: 0,
+    rollingDragN: 0,
+    slopeForceN: 0,
+    totalDragN: 0,
+    vLongMs: 0,
+    vLatMs: 0,
+    speedKmh: 0,
+    surface: 'wet_tarmac',
+    colliding: false,
+    nanGuardTriggered: false,
+  };
   private readonly telemetryOut: VehicleTelemetry = {
     speedMs: 0,
     speedKmh: 0,
@@ -139,6 +181,8 @@ export class VehiclePhysics {
     boostPsi: 0,
     maxBoostPsi: MAX_BOOST_PSI,
     steerAngle: 0,
+    visualSteerAngle: 0,
+    steerInput: 0,
     wheelSpin: 0,
     slipAngle: 0,
     slipIntensity: 0,
@@ -171,6 +215,7 @@ export class VehiclePhysics {
     this.prevHeave = this.heave;
     this.prevWheelSpin = this.wheelSpin;
     this.prevSteerAngle = this.steerAngle;
+    this.prevVisualSteerAngle = this.visualSteerAngle;
   }
 
   private syncPreviousState(): void {
@@ -215,6 +260,9 @@ export class VehiclePhysics {
     this.gear = 1;
     this.boostPsi = 0;
     this.steerAngle = 0;
+    this.visualSteerAngle = 0;
+    this.smoothedSteerInput = 0;
+    this.displaySpeedKmh = 0;
     this.slipAngle = 0;
     this.slipIntensity = 0;
     this.drifting = false;
@@ -226,6 +274,8 @@ export class VehiclePhysics {
     this.sampleIndex = start.sample.index;
     this.lateralOffset = 0;
     this.offroadWarning = false;
+    this.colliding = false;
+    this.nanGuardTriggered = false;
     this.shiftCooldown = 0;
 
     const q = this.track.queryTrack(
@@ -260,6 +310,9 @@ export class VehiclePhysics {
     this.roll = 0;
     this.heave = 0;
     this.steerAngle = 0;
+    this.visualSteerAngle = 0;
+    this.smoothedSteerInput = 0;
+    this.displaySpeedKmh = 0;
     this.slipAngle = 0;
     this.slipIntensity = 0;
     this.drifting = false;
@@ -269,6 +322,8 @@ export class VehiclePhysics {
     this.boostPsi = 0;
     this.lateralOffset = 0;
     this.offroadWarning = false;
+    this.colliding = false;
+    this.nanGuardTriggered = false;
 
     const q = this.track.queryTrack(
       this.position.x,
@@ -316,11 +371,16 @@ export class VehiclePhysics {
     this.roadNormal.lerp(q.up, dampFactor(16, dt)).normalize();
 
     if (!allowDriving) {
-      // Idle revving allowed during intro/countdown!
+      // Idle revving & front wheel steering preview allowed during intro/countdown
       const inStation = isInStationForecourt(this.position.x, this.position.z);
       const revTarget = IDLE_RPM + input.throttle * 4200;
       this.rpm = damp(this.rpm, revTarget, 9, dt);
       this.boostPsi = damp(this.boostPsi, input.throttle * 5.5, 4, dt);
+      this.visualSteerAngle = damp(this.visualSteerAngle, input.steer * LOW_SPEED_STEER_RAD, 14.0, dt);
+      this.steerAngle = this.visualSteerAngle;
+      this.smoothedSteerInput = damp(this.smoothedSteerInput, input.steer, 12.0, dt);
+      this.displaySpeedKmh = damp(this.displaySpeedKmh, 0, 14.0, dt);
+      if (this.displaySpeedKmh < 0.15) this.displaySpeedKmh = 0;
       const targetIdleY = inStation ? GAS_STATION_FORECOURT_PAD.y + 0.02 : q.roadY + 0.02;
       this.smoothedRoadY = damp(this.smoothedRoadY, targetIdleY, 26, dt);
       this.position.y = this.smoothedRoadY;
@@ -342,6 +402,25 @@ export class VehiclePhysics {
       }
       this.updateRoadAlignedQuaternion(this.yaw, this.roadNormal, this.quaternion);
       this.braking = input.brake > 0.1 || input.handbrake > 0.1;
+      const dbg = this.debugStats;
+      dbg.throttle = input.throttle;
+      dbg.brake = input.brake;
+      dbg.steerInput = this.smoothedSteerInput;
+      dbg.visualSteerDeg = this.visualSteerAngle / DEG2RAD;
+      dbg.gear = this.gear;
+      dbg.rpm = this.rpm;
+      dbg.boostPsi = this.boostPsi;
+      dbg.engineForceN = 0;
+      dbg.aeroDragN = 0;
+      dbg.rollingDragN = 0;
+      dbg.slopeForceN = 0;
+      dbg.totalDragN = 0;
+      dbg.vLongMs = 0;
+      dbg.vLatMs = 0;
+      dbg.speedKmh = this.displaySpeedKmh;
+      dbg.surface = this.surface;
+      dbg.colliding = false;
+      dbg.nanGuardTriggered = this.nanGuardTriggered;
       return;
     }
 
@@ -349,15 +428,18 @@ export class VehiclePhysics {
     let vLong = this.velocity.x * this.fwd.x + this.velocity.z * this.fwd.z;
     let vLat = this.velocity.x * this.left.x + this.velocity.z * this.left.z;
     const speedMs = Math.hypot(vLong, vLat);
-    const speedKmh = speedMs * 3.6;
+    this.colliding = false;
 
-    // Speed-sensitive steering angle (+ = left)
-    const maxSteer = input.usingGamepad
-      ? 0.56
-      : 0.56 / (1 + speedMs * 0.036);
-    const steerTarget = input.steer * maxSteer;
-    const steerRate = Math.abs(steerTarget) > Math.abs(this.steerAngle) ? 8.5 : 11.5;
+    // Speed-sensitive steering curve: 32 deg at low speed -> ~8 deg at high speed, smoothed
+    const speedNorm = Math.max(0, Math.min(1, (Math.abs(vLong) - 2.5) / 52.0));
+    const smoothT = speedNorm * speedNorm * (3 - 2 * speedNorm);
+    const maxSteerRad =
+      LOW_SPEED_STEER_RAD + (HIGH_SPEED_STEER_RAD - LOW_SPEED_STEER_RAD) * smoothT;
+    const steerTarget = input.steer * maxSteerRad;
+    const steerRate = Math.abs(steerTarget) > Math.abs(this.steerAngle) ? 11.5 : 14.0;
     this.steerAngle = damp(this.steerAngle, steerTarget, steerRate, dt);
+    this.visualSteerAngle = damp(this.visualSteerAngle, steerTarget, 14.0, dt);
+    this.smoothedSteerInput = damp(this.smoothedSteerInput, input.steer, 12.0, dt);
 
     // Handle Reverse vs Forward throttle logic
     let throttle = input.throttle;
@@ -381,31 +463,34 @@ export class VehiclePhysics {
       this.braking = true;
     }
 
-    // 2JZ-GTE Turbocharged Inline-6 torque curve
-    const ratio = this.gear === -1 ? -3.45 : GEAR_RATIOS[Math.max(1, this.gear)];
+    // 2JZ-GTE / DB12 Turbo torque curve & instantaneous wheel-RPM automatic shifting
+    const prevRatio = this.gear === -1 ? -3.45 : GEAR_RATIOS[Math.max(1, this.gear)];
     const wheelRpm = Math.abs(vLong / WHEEL_RADIUS) * (60 / (Math.PI * 2));
-    const targetEngineRpm = Math.max(
-      IDLE_RPM,
-      Math.min(REDLINE_RPM + 150, wheelRpm * Math.abs(ratio) * FINAL_DRIVE + throttle * 650)
-    );
-    this.rpm = damp(this.rpm, targetEngineRpm, 15, dt);
+    const wheelEngineRpm = wheelRpm * Math.abs(prevRatio) * FINAL_DRIVE;
 
-    // Automatic transmission shifting (crisp rally shifts)
     if (this.gear >= 1 && this.shiftCooldown <= 0) {
-      if (this.rpm > REDLINE_RPM - 280 && this.gear < 6 && vLong > 4) {
+      if (this.gear < 6 && wheelEngineRpm >= REDLINE_RPM - 250 && vLong > 4) {
+        const oldGearRatio = GEAR_RATIOS[this.gear];
         this.gear++;
-        this.shiftCooldown = 0.28;
+        this.shiftCooldown = 0.22;
         this.events.upshift = true;
         if (this.boostPsi > 6) {
           this.events.blowOff = Math.min(1, this.boostPsi / MAX_BOOST_PSI);
           this.backfireIntensity = 0.85 + Math.random() * 0.15;
         }
-        this.rpm = Math.max(3800, this.rpm * 0.72);
-      } else if (this.rpm < 2900 && this.gear > 1) {
+        this.rpm = Math.max(3600, wheelEngineRpm * (GEAR_RATIOS[this.gear] / oldGearRatio));
+      } else if (this.gear > 1 && wheelEngineRpm < 2600) {
         this.gear--;
-        this.shiftCooldown = 0.24;
+        this.shiftCooldown = 0.22;
       }
     }
+
+    const activeRatio = this.gear === -1 ? -3.45 : GEAR_RATIOS[Math.max(1, this.gear)];
+    const targetEngineRpm = Math.max(
+      IDLE_RPM,
+      Math.min(REDLINE_RPM + 120, wheelRpm * Math.abs(activeRatio) * FINAL_DRIVE + throttle * 450)
+    );
+    this.rpm = damp(this.rpm, targetEngineRpm, 18, dt);
 
     // Turbo spool & blow-off valve on throttle lift
     const spoolFactor = Math.max(0, Math.min(1, (this.rpm - 2600) / 3000));
@@ -418,44 +503,58 @@ export class VehiclePhysics {
     const spoolSpeed = boostTarget > this.boostPsi ? 3.2 : 8.5;
     this.boostPsi = damp(this.boostPsi, boostTarget, spoolSpeed, dt);
 
-    // Torque output (NM): strong 2JZ mid-to-top-end punch
-    const rpmNorm = (this.rpm - IDLE_RPM) / (REDLINE_RPM - IDLE_RPM);
-    const naTorque = 240 + 180 * Math.sin(Math.min(1, rpmNorm * 1.15) * Math.PI * 0.72);
-    const boostTorque = (this.boostPsi / MAX_BOOST_PSI) * 285;
-    const engineTorque = (naTorque + boostTorque) * throttle * (this.shiftCooldown > 0.14 ? 0.2 : 1.0);
+    // Torque output (Nm): pulls smoothly through all 6 gears to ~250 km/h
+    const rpmNorm = Math.max(0, (this.rpm - IDLE_RPM) / (REDLINE_RPM - IDLE_RPM));
+    const naTorque = 290 + 185 * Math.sin(Math.min(1, rpmNorm * 1.1) * Math.PI * 0.72);
+    const boostTorque = (this.boostPsi / MAX_BOOST_PSI) * 290;
+    const shiftCut = this.shiftCooldown > 0.12 ? 0.35 : 1.0;
+    const revLimiter = this.gear === 6 && this.rpm > REDLINE_RPM ? 0.15 : 1.0;
+    const engineTorque = (naTorque + boostTorque) * throttle * shiftCut * revLimiter;
 
     const grip = surfaceGrip(this.surface, this.weather);
     const maxTireForce = MASS * 9.81 * grip * 1.12;
 
-    // Longitudinal drive / brake / drag forces
+    // Longitudinal engine drive force
     const driveSign = this.gear === -1 ? -1 : 1;
-    let fLong = (engineTorque * Math.abs(ratio) * FINAL_DRIVE * 0.92) / WHEEL_RADIUS * driveSign;
+    let fEngine =
+      ((engineTorque * Math.abs(activeRatio) * FINAL_DRIVE * 0.92) / WHEEL_RADIUS) * driveSign;
 
-    // Speed limiter (~255 km/h)
-    if (vLong > 71) fLong = Math.min(0, fLong);
-    if (vLong < -16) fLong = Math.max(0, fLong);
+    // Smooth top-speed governor (~250 km/h flat straight) & reverse cap
+    if (vLong > 68.5 && fEngine > 0) {
+      const govT = Math.max(0, Math.min(1, (70.5 - vLong) / 2.0));
+      fEngine *= govT;
+    }
+    if (vLong < -16 && fEngine < 0) fEngine = 0;
+
+    // Clamp engine drive force to available tire grip
+    const longCap = maxTireForce * (input.handbrake > 0.5 ? 0.85 : 1.05);
+    fEngine = Math.max(-longCap, Math.min(longCap, fEngine));
 
     // Braking & handbrake
+    let fLong = fEngine;
     const brakeMag = brakeForceInput * 14500 + input.handbrake * 9200;
     if (Math.abs(vLong) > 0.35) {
       fLong -= Math.sign(vLong) * brakeMag;
     } else if (brakeForceInput > 0.1 && throttle < 0.05) {
       vLong = 0;
     }
+    fLong = Math.max(-longCap * 1.35, Math.min(longCap * 1.05, fLong));
 
-    // Clamp longitudinal drive force to available tire grip
-    const longCap = maxTireForce * (input.handbrake > 0.5 ? 0.85 : 1.05);
-    fLong = Math.max(-longCap, Math.min(longCap, fLong));
-
-    // Aerodynamic drag + rolling resistance + mountain slope gravity!
-    const aeroDrag = 0.42 * vLong * Math.abs(vLong);
-    const rolling = (this.surface === 'offroad' ? 920 : 280) * vLong;
+    // Aerodynamic drag + realistic constant rolling resistance (not multiplied by vLong!) + slope gravity
+    const aeroDrag = 0.44 * vLong * Math.abs(vLong);
+    const rollingBase =
+      this.surface === 'offroad' ? 1100 : this.surface === 'gravel_shoulder' ? 480 : 220;
+    const rolling = rollingBase * Math.tanh(vLong * 2.5);
     const fwdSlope = q.tangent.y * (this.fwd.x * q.tangent.x + this.fwd.z * q.tangent.z);
     const slopeGravity = -MASS * 9.81 * fwdSlope * 0.82;
     fLong += slopeGravity - aeroDrag - rolling;
 
-    // Lateral tire grip (front + rear bicycle-lite with RWD power oversteer + handbrake slide!)
-    const slipAngle = speedMs > 1.8 ? Math.atan2(vLat, Math.max(2.0, Math.abs(vLong))) : 0;
+    // Kinematic bicycle model below 15 km/h blending smoothly into dynamic tyre grip above
+    const absFwdKmh = Math.abs(vLong) * 3.6;
+    const kinToDynBlend = smoothstep01(15, 32, absFwdKmh);
+
+    const slipAngle =
+      absFwdKmh > 15 && speedMs > 1.8 ? Math.atan2(vLat, Math.max(2.0, Math.abs(vLong))) : 0;
     this.slipAngle = slipAngle;
 
     const handbrakeCut = input.handbrake > 0.2 ? 0.42 : 1.0;
@@ -463,36 +562,46 @@ export class VehiclePhysics {
       this.gear >= 1 && throttle > 0.65 && this.boostPsi > 6 ? 0.84 : 1.0;
     const rearGripFactor = handbrakeCut * powerOversteer;
 
-    // Smooth lateral restoring force preventing harsh jitter
+    // Lateral cornering force (dynamic regime)
     const cornerStiff = 8.4 * grip * rearGripFactor;
     const fLatDesired = -vLat * MASS * cornerStiff * Math.min(1, speedMs / 5.0 + 0.15);
     const fLat = Math.max(-maxTireForce * 0.96, Math.min(maxTireForce * 0.96, fLatDesired));
 
-    // Yaw dynamics scaled to true DB12 wheelbase (2.847 m)
+    // Kinematic yaw rate vs dynamic yaw rate
+    const yawRateKin = (vLong / VEHICLE_SPECS.wheelbase) * Math.tan(this.steerAngle);
     const turnGain = 2.65 * (2.55 / VEHICLE_SPECS.wheelbase) * (0.68 + 0.32 * grip);
-    const targetYawRate =
+    const yawRateDyn =
       (vLong >= -0.5 ? 1 : -1) *
       this.steerAngle *
       turnGain *
       Math.min(1, speedMs / 4.2) *
       (1 + input.handbrake * 0.65 + (1 - powerOversteer) * 0.45);
+    const targetYawRate = yawRateKin * (1 - kinToDynBlend) + yawRateDyn * kinToDynBlend;
 
-    // Subtle self-aligning countersteer damping so keyboard drifting feels heroic!
-    const yawDamp = input.usingGamepad ? 5.8 : 7.2;
+    const yawDampDyn = input.usingGamepad ? 5.8 : 7.2;
+    const yawDamp = 16.0 * (1 - kinToDynBlend) + yawDampDyn * kinToDynBlend;
     this.yawRate = damp(this.yawRate, targetYawRate, yawDamp, dt);
-    // Slight slip feedback rotates nose naturally into a controllable slide
     this.yaw += this.yawRate * dt;
 
     // Integrate local accelerations
     const aLong = fLong / MASS;
     const aLat = fLat / MASS;
 
-    // Apply centripetal term from rotating frame (`v_dot` in car frame)
-    vLong += (aLong + vLat * this.yawRate) * dt;
-    vLat += (aLat - vLong * this.yawRate) * dt;
+    if (kinToDynBlend <= 0.001 && input.handbrake < 0.2) {
+      // Pure kinematic low-speed regime: no ice gliding, kill sideways velocity completely
+      vLong += aLong * dt;
+      vLat = damp(vLat, 0, 32, dt);
+      if (Math.abs(vLat) < 0.03) vLat = 0;
+    } else {
+      vLong += (aLong + vLat * this.yawRate * kinToDynBlend) * dt;
+      vLat += (aLat - vLong * this.yawRate * kinToDynBlend) * dt;
+      if (kinToDynBlend < 1.0 && input.handbrake < 0.2) {
+        vLat = damp(vLat, 0, 26 * (1 - kinToDynBlend), dt);
+      }
+    }
 
     // Gentle low-speed stop stabilization
-    if (speedMs < 0.25 && throttle < 0.05 && brakeForceInput < 0.05) {
+    if (Math.hypot(vLong, vLat) < 0.22 && throttle < 0.05 && brakeForceInput < 0.05) {
       vLong = 0;
       vLat = 0;
       this.yawRate = 0;
@@ -510,6 +619,8 @@ export class VehiclePhysics {
       this.fwd.z * vLong + this.left.z * vLat
     );
 
+    const stepStartX = this.position.x;
+    const stepStartZ = this.position.z;
     this.position.x += this.velocity.x * dt;
     this.position.z += this.velocity.z * dt;
 
@@ -605,6 +716,7 @@ export class VehiclePhysics {
             }
           }
 
+          this.colliding = true;
           this.position.x += nx * pen;
           this.position.z += nz * pen;
           const vn = this.velocity.x * nx + this.velocity.z * nz;
@@ -620,6 +732,7 @@ export class VehiclePhysics {
 
       // Outer forecourt boundary fence (west & back)
       if (this.position.x < -26.5) {
+        this.colliding = true;
         this.position.x = -26.5;
         if (this.velocity.x < 0) {
           this.events.wallHit = Math.max(this.events.wallHit, Math.min(1, -this.velocity.x / 14));
@@ -627,6 +740,7 @@ export class VehiclePhysics {
         }
       }
       if (this.position.z < -24.5) {
+        this.colliding = true;
         this.position.z = -24.5;
         if (this.velocity.z < 0) {
           this.events.wallHit = Math.max(this.events.wallHit, Math.min(1, -this.velocity.z / 14));
@@ -641,6 +755,7 @@ export class VehiclePhysics {
       this.position.z >= -26.0 && this.position.z <= 14.0 && qAfter.lateralOffset < 0;
 
     if (!allowStationOpening && Math.abs(qAfter.lateralOffset) > maxAllowedLat) {
+      this.colliding = true;
       const sideSign = Math.sign(qAfter.lateralOffset);
       const excess = Math.abs(qAfter.lateralOffset) - maxAllowedLat;
       // Push back inside mountain cliff / parapet wall
@@ -660,22 +775,81 @@ export class VehiclePhysics {
 
     // Prevent driving backwards behind start line once past the opening stretch
     if (!inStation && this.s < -12) {
+      this.colliding = true;
       const st = this.track.getSampleAtS(-10);
       this.position.x = st.pos.x;
       this.position.z = st.pos.z;
       this.velocity.multiplyScalar(0.2);
     }
 
-    // Wheel spin & slip/drift metrics
-    this.wheelSpin += (vLong / WHEEL_RADIUS) * dt;
+    // NaN / Infinity safety guard
+    if (
+      !Number.isFinite(this.position.x) ||
+      !Number.isFinite(this.position.y) ||
+      !Number.isFinite(this.position.z) ||
+      !Number.isFinite(this.velocity.x) ||
+      !Number.isFinite(this.velocity.z) ||
+      !Number.isFinite(this.yaw) ||
+      !Number.isFinite(this.yawRate) ||
+      !Number.isFinite(this.rpm) ||
+      !Number.isFinite(this.wheelSpin)
+    ) {
+      this.nanGuardTriggered = true;
+      if (!Number.isFinite(this.position.x)) this.position.x = stepStartX;
+      if (!Number.isFinite(this.position.z)) this.position.z = stepStartZ;
+      if (!Number.isFinite(this.position.y)) this.position.y = this.smoothedRoadY;
+      if (!Number.isFinite(this.velocity.x)) this.velocity.x = 0;
+      if (!Number.isFinite(this.velocity.z)) this.velocity.z = 0;
+      if (!Number.isFinite(this.yaw)) this.yaw = 0;
+      if (!Number.isFinite(this.yawRate)) this.yawRate = 0;
+      if (!Number.isFinite(this.rpm)) this.rpm = IDLE_RPM;
+      if (!Number.isFinite(this.wheelSpin)) this.wheelSpin = 0;
+    }
+
+    // Wheel spin = actual post-collision forward distance travelled / tyre radius
+    const distAlongHeading =
+      (this.position.x - stepStartX) * this.fwd.x +
+      (this.position.z - stepStartZ) * this.fwd.z;
+    this.wheelSpin += distAlongHeading / WHEEL_RADIUS;
+
+    // Single source of truth speedometer: non-negative forward speed x 3.6, lightly smoothed
+    const finalVLong = this.velocity.x * this.fwd.x + this.velocity.z * this.fwd.z;
+    const finalVLat = this.velocity.x * this.left.x + this.velocity.z * this.left.z;
+    const rawFwdKmh = Math.max(0, finalVLong) * 3.6;
+    this.displaySpeedKmh = damp(this.displaySpeedKmh, rawFwdKmh, 14, dt);
+    if (this.displaySpeedKmh < 0.15 && rawFwdKmh < 0.15) this.displaySpeedKmh = 0;
+
+    // Populate debug stats (zero allocations)
+    const dbg = this.debugStats;
+    dbg.throttle = throttle;
+    dbg.brake = brakeForceInput;
+    dbg.steerInput = this.smoothedSteerInput;
+    dbg.visualSteerDeg = this.visualSteerAngle / DEG2RAD;
+    dbg.gear = this.gear;
+    dbg.rpm = this.rpm;
+    dbg.boostPsi = this.boostPsi;
+    dbg.engineForceN = fEngine;
+    dbg.aeroDragN = aeroDrag;
+    dbg.rollingDragN = rolling;
+    dbg.slopeForceN = slopeGravity;
+    dbg.totalDragN = aeroDrag + rolling;
+    dbg.vLongMs = finalVLong;
+    dbg.vLatMs = finalVLat;
+    dbg.speedKmh = this.displaySpeedKmh;
+    dbg.surface = this.surface;
+    dbg.colliding = this.colliding;
+    dbg.nanGuardTriggered = this.nanGuardTriggered;
+
+    // Slip & drift metrics
     const absSlipDeg = Math.abs(slipAngle) * (180 / Math.PI);
-    const wheelSlipExtra = input.handbrake > 0.3 && speedMs > 4 ? 0.65 : 0;
+    const wheelSlipExtra = input.handbrake > 0.3 && absFwdKmh > 15 ? 0.65 : 0;
     const rawSlip = Math.max(0, Math.min(1, (absSlipDeg - 6) / 28 + wheelSlipExtra));
     this.slipIntensity = damp(this.slipIntensity, rawSlip, 10, dt);
 
-    this.drifting = speedKmh > 26 && (absSlipDeg > 11 || (input.handbrake > 0.3 && absSlipDeg > 6));
+    this.drifting =
+      this.displaySpeedKmh > 26 && (absSlipDeg > 11 || (input.handbrake > 0.3 && absSlipDeg > 6));
     if (this.drifting) {
-      this.driftDistanceM += speedMs * dt;
+      this.driftDistanceM += Math.max(0, finalVLong) * dt;
       if (this.driftDistanceM > this.longestDriftM) {
         this.longestDriftM = this.driftDistanceM;
       }
@@ -683,8 +857,8 @@ export class VehiclePhysics {
       this.driftDistanceM = Math.max(0, this.driftDistanceM - dt * 10);
     }
 
-    if (speedKmh > this.topSpeedKmh) {
-      this.topSpeedKmh = speedKmh;
+    if (rawFwdKmh > this.topSpeedKmh) {
+      this.topSpeedKmh = rawFwdKmh;
     }
 
     // Suspension pitch (squat on boost, dive on braking), roll (lean in turns), road heave
@@ -712,20 +886,29 @@ export class VehiclePhysics {
     out.heave = this.prevHeave + (this.heave - this.prevHeave) * a;
     out.wheelSpin = this.prevWheelSpin + (this.wheelSpin - this.prevWheelSpin) * a;
     out.steerAngle = this.prevSteerAngle + (this.steerAngle - this.prevSteerAngle) * a;
+    out.visualSteerAngle =
+      this.prevVisualSteerAngle + (this.visualSteerAngle - this.prevVisualSteerAngle) * a;
     return out;
   }
 
+  getDebugStats(): PhysicsDebugStats {
+    return this.debugStats;
+  }
+
   getTelemetry(): VehicleTelemetry {
-    const speedMs = Math.hypot(this.velocity.x, this.velocity.z);
+    const vLong = this.velocity.x * this.fwd.x + this.velocity.z * this.fwd.z;
+    const fwdSpeedMs = Math.max(0, vLong);
     const out = this.telemetryOut;
-    out.speedMs = speedMs;
-    out.speedKmh = speedMs * 3.6;
+    out.speedMs = fwdSpeedMs;
+    out.speedKmh = this.displaySpeedKmh;
     out.rpm = this.rpm;
     out.redlineRpm = REDLINE_RPM;
     out.gear = this.gear;
     out.boostPsi = this.boostPsi;
     out.maxBoostPsi = MAX_BOOST_PSI;
     out.steerAngle = this.steerAngle;
+    out.visualSteerAngle = this.visualSteerAngle;
+    out.steerInput = this.smoothedSteerInput;
     out.wheelSpin = this.wheelSpin;
     out.slipAngle = this.slipAngle;
     out.slipIntensity = this.slipIntensity;

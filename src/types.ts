@@ -1,7 +1,7 @@
 export type GameMode = 'stage' | 'tourer';
 export type WeatherPreset = 'monsoon' | 'morning' | 'golden' | 'snow';
 export type QualityPreset = 'low' | 'medium' | 'high';
-export type CameraMode = 'orbit' | 'chase' | 'hood' | 'cockpit';
+export type CameraMode = 'orbit' | 'chase' | 'driver' | 'dashcam' | 'hood';
 export type GameState = 'title' | 'intro' | 'countdown' | 'driving' | 'paused' | 'finished';
 
 export type SurfaceType =
@@ -41,7 +41,29 @@ export interface InputState {
   headlightsPressed: boolean;
   mutePressed: boolean;
   pausePressed: boolean;
+  debugPressed: boolean;
   usingGamepad: boolean;
+}
+
+export interface PhysicsDebugStats {
+  throttle: number;
+  brake: number;
+  steerInput: number;
+  visualSteerDeg: number;
+  gear: number;
+  rpm: number;
+  boostPsi: number;
+  engineForceN: number;
+  aeroDragN: number;
+  rollingDragN: number;
+  slopeForceN: number;
+  totalDragN: number;
+  vLongMs: number;
+  vLatMs: number;
+  speedKmh: number;
+  surface: SurfaceType;
+  colliding: boolean;
+  nanGuardTriggered: boolean;
 }
 
 export interface VehicleTelemetry {
@@ -53,7 +75,9 @@ export interface VehicleTelemetry {
   boostPsi: number; // 0..18
   maxBoostPsi: number;
   steerAngle: number; // radians, + left
-  wheelSpin: number; // radians, accumulated roll angle (speed / radius)
+  visualSteerAngle: number; // radians, + left (32 deg low speed -> 8 deg high speed)
+  steerInput: number; // smoothed -1..+1 for in-car steering wheel
+  wheelSpin: number; // radians, accumulated roll angle (distance / radius)
   slipAngle: number; // radians
   slipIntensity: number; // 0..1
   drifting: boolean;
